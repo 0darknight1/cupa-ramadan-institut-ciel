@@ -1,0 +1,18 @@
+[
+  {
+    "package": "symfony/polyfill-intl-normalizer",
+    "version": "v1.43.0",
+    "reference": "ebd57ccc7edb93d632e184efbe7693d2517bab3b",
+    "source": "https://api.github.com/repos/symfony/polyfill-intl-normalizer/zipball/ebd57ccc7edb93d632e184efbe7693d2517bab3b",
+    "archive_sha256": "e7bb394e4d67b5c50ce78bb408ffe26f774a3fc39c8cd08b8bf1f5265a31f3fc",
+    "license": "MIT"
+  },
+  {
+    "package": "symfony/polyfill-mbstring",
+    "version": "v1.43.3",
+    "reference": "122889ed24dc000165bcbfd77ec412f15cbdfc6a",
+    "source": "https://api.github.com/repos/symfony/polyfill-mbstring/zipball/122889ed24dc000165bcbfd77ec412f15cbdfc6a",
+    "archive_sha256": "560bc33ca56b79d9c285d9a2f14058ac489b6e6341df75c4e49cf87434c6e3ce",
+    "license": "MIT"
+  }
+]

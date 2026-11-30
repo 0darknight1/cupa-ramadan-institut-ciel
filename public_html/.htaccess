@@ -1,0 +1,32 @@
+# Hostinger & XAMPP: only public_html is the public web root.
+Require all granted
+Options -Indexes -MultiViews
+DirectoryIndex index.php
+LimitRequestBody 524288
+RewriteEngine On
+# The PHP front controller requires this server-owned marker before loading code.
+RewriteRule ^ - [E=CIEL_FOLDER_GUARD:1]
+# Defense in depth if private folders or development files were uploaded by mistake.
+RewriteRule ^(?:ramadan_cup_app|_private|app|_app|frontend|docs|source|database|tests|tools|storage|vendor|node_modules|backups|SQL)(?:/|$) - [F,L,NC]
+RewriteRule (^|/)\. - [F,L]
+RewriteRule ^(?:LIRE-MOI|README|CHANGELOG|PROJECT_CONTEXT)(?:[.-]|$) - [F,L,NC]
+RewriteRule ^(?:config|composer|package)(?:[._-]|$) - [F,L,NC]
+# PHP executes only through the single front controller. No asset can become an upload script.
+RewriteRule ^(?!index\.php$).*\.(?:php[0-9]?|phtml|phar)(?:/|$) - [F,L,NC]
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^ index.php [QSA,L]
+<FilesMatch "\.(?:sql|log|bak|backup|ini|env|md|lock|sqlite|db|zip|tar|gz)$">
+  Require all denied
+</FilesMatch>
+<IfModule mod_headers.c>
+  Header always unset X-Powered-By
+  Header onsuccess unset X-Content-Type-Options
+  Header always set X-Content-Type-Options "nosniff"
+  Header onsuccess unset Referrer-Policy
+  Header always set Referrer-Policy "same-origin"
+  Header onsuccess unset X-Frame-Options
+  Header always set X-Frame-Options "DENY"
+  Header onsuccess unset Cross-Origin-Resource-Policy
+  Header always set Cross-Origin-Resource-Policy "same-origin"
+</IfModule>

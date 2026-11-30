@@ -1,0 +1,11 @@
+# Design 1.6
+
+Le site conserve le bleu nuit, le rouge, la vidéo nocturne et les deux logos fournis. Les surfaces, textes, champs et fenêtres utilisent des variables de thème clair/sombre. Le choix est mémorisé par chemin d’application ; sinon la préférence du système est appliquée. Le script public theme.js s’exécute avant la feuille de style pour limiter le changement de couleur au chargement. Les pages PHP de connexion disposent également du bouton de thème.
+
+La navigation regroupe les pages secondaires dans Plus et conserve l’inscription d’équipe. Sous le menu, la bande affiche les matchs effectivement publiés en direct, ou la prochaine rencontre connue. La minute est la dernière minute saisie sur un événement, pas un chronomètre inventé. La fiche suivante de l’accueil conserve date, terrain et équipes dans une carte lisible sur la vidéo.
+
+Le tableau conserve ses raccordements sur ordinateur ; sous 760 px, il propose des onglets par tour avec navigation au clavier. Les cartes, fiches d’équipes et rencontres appliquent le tampon rouge uniquement au perdant d’une rencontre validée avec vainqueur confirmé. Les tirs au but sont pris en compte par la validation existante. La page de récompenses présente les distinctions et le classement du meilleur buteur courant, avec un bandeau du champion lorsqu’il est confirmé.
+
+Le PNG public_html/assets/eliminated-stamp.png est dérivé de l’image fournie par le propriétaire. Il conserve le tampon rouge ELIMINATED sur fond transparent ; la partie ACCEPTED est retirée. Prompt de l’extraction : « Extract only the upper red ELIMINATED rubber stamp; remove the white background and lower green ACCEPTED stamp; preserve wording, distressed ink, border, angle and red colour; transparent background. » Le rendu utilise ce fichier public local. L’image a été préparée avec le générateur d’images intégré.
+
+Les noms complets identiques sont autorisés dans les effectifs, inscriptions et approbations. Chaque joueur conserve un UUID propre ; les choix de joueur et les alertes précisent son maillot et son équipe. L’ancienne table rc_player_claims est conservée pour ne pas altérer les données, mais elle n’est plus utilisée pour réserver les noms.

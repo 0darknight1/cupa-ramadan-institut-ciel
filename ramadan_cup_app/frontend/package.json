@@ -1,0 +1,24 @@
+{
+  "name": "ramadan-cup-ciel",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test --test-concurrency=1 tests/integration.mjs tests/accounts-production.mjs tests/push-integration.mjs",
+    "test:client": "node tests/run-client.mjs"
+  },
+  "dependencies": {
+    "lucide-react": "1.31.0",
+    "react": "19.2.6",
+    "react-dom": "19.2.6"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "esbuild": "0.27.0",
+    "fake-indexeddb": "6.2.8",
+    "jsdom": "31.0.1",
+    "typescript": "5.9.3"
+  }
+}

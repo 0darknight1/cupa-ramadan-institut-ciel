@@ -1,0 +1,21 @@
+# Local XAMPP development router for http://localhost/ramadan_cup/
+# DO NOT upload this file to Hostinger public_html (Hostinger uses public_html/.htaccess directly).
+Options -Indexes -MultiViews
+RewriteEngine On
+
+# Block direct HTTP access to private folders, SQL files, git metadata, and docs
+RewriteRule ^(?:ramadan_cup_app|SQL|dist|releases|backups|\.)(?:/|$) - [F,L,NC]
+RewriteRule ^(?:DO_NOT_UPLOAD_HERE|README\.md|CHANGELOG\.md|PROJECT_CONTEXT\.md|LICENSE)(?:$|\.) - [F,L,NC]
+
+# Already rewritten into public_html: let public_html/.htaccess handle it
+RewriteRule ^public_html(?:/|$) - [L]
+
+# Set internal folder guard marker and route cleanly to public_html/
+RewriteRule ^ - [E=CIEL_FOLDER_GUARD:1]
+RewriteCond %{DOCUMENT_ROOT}/ramadan_cup/public_html/$1 -f
+RewriteRule ^(.+)$ public_html/$1 [L]
+RewriteRule ^ public_html/index.php [QSA,L]
+
+<FilesMatch "\.(?:sql|log|bak|backup|ini|env|md|lock|sqlite|db|zip|tar|gz)$">
+  Require all denied
+</FilesMatch>

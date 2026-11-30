@@ -1,0 +1,29 @@
+# Credentials & local configuration (NEVER commit)
+ramadan_cup_app/config.php
+*.local.php
+.env
+.env.*
+
+# Runtime sessions, logs, backups
+ramadan_cup_app/storage/sessions/*
+!ramadan_cup_app/storage/sessions/.gitkeep
+ramadan_cup_app/storage/logs/*
+!ramadan_cup_app/storage/logs/.gitkeep
+*.log
+*.bak
+*.backup
+*.sql.gz
+*.sqlite
+*.db
+
+# Frontend build dependencies & test artifacts
+ramadan_cup_app/frontend/node_modules/
+ramadan_cup_app/frontend/.test-output/
+
+# Generated release packages & OS clutter
+dist/
+releases/
+*.zip
+.DS_Store
+Thumbs.db
+DO_NOT_UPLOAD_HERE

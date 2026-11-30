@@ -1,0 +1,15 @@
+{
+  "name": "ciel/ramadan-web-push",
+  "private": true,
+  "require": {
+    "minishlink/web-push": "11.0.0",
+    "guzzlehttp/guzzle": "^7.9.2",
+    "php-http/guzzle7-adapter": "^1.1"
+  },
+  "config": {
+    "allow-plugins": {
+      "php-http/discovery": false
+    },
+    "sort-packages": true
+  }
+}
