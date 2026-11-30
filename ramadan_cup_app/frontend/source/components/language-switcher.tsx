@@ -24,21 +24,28 @@ export default function LanguageSwitcher({
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!open) return;
-    function onDocClick(e: MouseEvent) {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
+    function onPointerDown(e: PointerEvent) {
+      const target = e.target as Node | null;
+      const root = rootRef.current;
+      if (!root) return;
+      const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+      if ((target && root.contains(target)) || path.includes(root)) return;
+      setOpen(false);
     }
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
     }
-    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('keydown', onKeyDown);
     return () => {
-      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [open]);
@@ -46,6 +53,7 @@ export default function LanguageSwitcher({
   return (
     <div className={`lang-dropdown ${open ? 'open' : ''}`} ref={rootRef}>
       <button
+        ref={triggerRef}
         type="button"
         className="lang-trigger"
         aria-haspopup="menu"

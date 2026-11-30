@@ -83,6 +83,9 @@ export default function CupApp({ initialCup }: { initialCup: Cup }) {
   const [offline, setOffline] = useState(false);
   const [ready, setReady] = useState(false);
   const linkedMatch = useRef('');
+  const mainNavRef = useRef<HTMLElement>(null);
+  const menuToggleRef = useRef<HTMLButtonElement>(null);
+  const bottomMoreRef = useRef<HTMLButtonElement>(null);
 
   const t = text[lang];
   const d = designText[lang];
@@ -193,6 +196,66 @@ export default function CupApp({ initialCup }: { initialCup: Cup }) {
     return () => clearTimeout(timeout);
   }, [toast]);
 
+  // Dismiss mobile "Plus" / navigation drawer on outside pointerdown or Escape.
+  useEffect(() => {
+    if (!menu) return;
+    function onPointerDown(e: PointerEvent) {
+      const target = e.target as Node | null;
+      const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+      const inside = [mainNavRef.current, menuToggleRef.current, bottomMoreRef.current].some(
+        el => el && ((target && el.contains(target)) || path.includes(el))
+      );
+      if (!inside) setMenu(false);
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') setMenu(false);
+    }
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menu]);
+
+  // Global safeguard for any <details class="nav-more"> / dropdown elements: close on outside pointerdown, item selection, or Escape.
+  useEffect(() => {
+    function onPointerDown(e: PointerEvent) {
+      const openMenus = document.querySelectorAll<HTMLDetailsElement>('details.nav-more[open], details[data-dropdown][open]');
+      if (!openMenus.length) return;
+      const target = e.target as Node | null;
+      const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+      openMenus.forEach(details => {
+        if ((target && details.contains(target)) || path.includes(details)) return;
+        details.open = false;
+      });
+    }
+    function onClick(e: MouseEvent) {
+      const target = e.target instanceof Element ? e.target : null;
+      const link = target?.closest('details.nav-more[open] a, details[data-dropdown][open] a');
+      if (link) {
+        const details = link.closest('details');
+        if (details) details.open = false;
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== 'Escape') return;
+      document
+        .querySelectorAll<HTMLDetailsElement>('details.nav-more[open], details[data-dropdown][open]')
+        .forEach(details => {
+          details.open = false;
+        });
+    }
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('click', onClick);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('click', onClick);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
+
   async function install() {
     if (installed) return;
     if (installPrompt) {
@@ -261,7 +324,14 @@ export default function CupApp({ initialCup }: { initialCup: Cup }) {
                 </span>
               </Link>
 
-              <nav className={`main-nav ${menu ? 'open' : ''}`} aria-label={t.navigation}>
+              <nav
+                ref={mainNavRef}
+                className={`main-nav ${menu ? 'open' : ''}`}
+                aria-label={t.navigation}
+                onClick={e => {
+                  if ((e.target as Element | null)?.closest('a')) setMenu(false);
+                }}
+              >
                 {routes.map(([href, labelKey]) => (
                   <Link
                     key={href}
@@ -282,9 +352,10 @@ export default function CupApp({ initialCup }: { initialCup: Cup }) {
                 <LanguageSwitcher lang={lang} onChange={setLang} ariaLabel={t.languageLabel} />
                 <ThemeToggle lang={lang} />
                 <button
+                  ref={menuToggleRef}
                   type="button"
                   className="menu-toggle icon-btn"
-                  onClick={() => setMenu(!menu)}
+                  onClick={() => setMenu(v => !v)}
                   aria-label={menu ? t.close : t.menu}
                   aria-expanded={menu}
                 >
@@ -463,10 +534,11 @@ export default function CupApp({ initialCup }: { initialCup: Cup }) {
               <span>{t.rules}</span>
             </Link>
             <button
+              ref={bottomMoreRef}
               type="button"
               className={menu ? 'active' : ''}
               onClick={() => {
-                setMenu(!menu);
+                setMenu(v => !v);
                 document.querySelector('.site-header')?.scrollIntoView({ block: 'start' });
               }}
               aria-expanded={menu}
