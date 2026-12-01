@@ -117,7 +117,8 @@ export default function HistoryPage() {
       <section className="history-institut panel">
         <div className="history-institut-logos">
           <span>
-            <img src={siteUrl('/assets/ciel.png')} alt="Institut CIEL" width={140} height={100} />
+            <img className="logo-light" src={siteUrl('/assets/ciel.png')} alt="Institut CIEL" width={140} height={100} />
+            <img className="logo-dark" src={siteUrl('/assets/ciel-white.png')} alt="Institut CIEL" width={140} height={100} />
           </span>
           <img src={siteUrl('/assets/accredite.png')} alt="Établissement accrédité" width={80} height={80} />
         </div>

@@ -107,7 +107,8 @@ export function RulesPage() {
         <div className="rules-page-brand">
           <div className="rules-brand-logos">
             <span className="logo-frame">
-              <img src={siteUrl('/assets/ciel.png')} alt="Institut CIEL" width="88" height="64" />
+              <img className="logo-light" src={siteUrl('/assets/ciel.png')} alt="Institut CIEL" width="88" height="64" />
+              <img className="logo-dark" src={siteUrl('/assets/ciel-white.png')} alt="Institut CIEL" width="88" height="64" />
             </span>
             <span className="accreditation-frame">
               <img src={siteUrl('/assets/accredite.png')} alt="Établissement accrédité" width="56" height="56" />
@@ -253,7 +254,8 @@ export function RulesModal({
         <header className="rules-modal-header">
           <div className="rules-modal-brand">
             <span className="logo-frame">
-              <img src={siteUrl('/assets/ciel.png')} alt="Institut CIEL" width="68" height="48" />
+              <img className="logo-light" src={siteUrl('/assets/ciel.png')} alt="Institut CIEL" width="68" height="48" />
+              <img className="logo-dark" src={siteUrl('/assets/ciel-white.png')} alt="Institut CIEL" width="68" height="48" />
             </span>
             <span className="accreditation-frame">
               <img src={siteUrl('/assets/accredite.png')} alt="Établissement accrédité" width="44" height="44" />

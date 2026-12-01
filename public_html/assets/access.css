@@ -5,8 +5,11 @@
 .access-box{width:min(100%,560px);min-width:0;padding:32px;border:1px solid var(--line);border-radius:14px;background:var(--surface);color:var(--ink);box-shadow:var(--access-shadow);overflow-wrap:anywhere}
 .access-box.wide{width:min(100%,880px)}
 .access-brand{display:flex;align-items:center;gap:16px;margin-bottom:28px;width:fit-content}
-.access-brand img{object-fit:contain;width:85px;height:65px;max-height:65px;padding:6px;background:#fff;border-radius:6px}
-.access-brand img+img{width:60px;height:60px;border-radius:50%;padding:4px}
+.access-brand img{object-fit:contain;width:85px;height:65px;max-height:65px;padding:2px;background:transparent;border-radius:6px}
+.access-brand .access-accredite{width:58px;height:58px;border-radius:50%;padding:0}
+.access-brand .logo-dark{display:none}
+:root[data-theme=dark] .access-brand .logo-light{display:none}
+:root[data-theme=dark] .access-brand .logo-dark{display:block}
 .access-box h1{font:700 36px var(--display);line-height:1.15;margin:12px 0;color:var(--ink)}
 .access-box h2,.access-box h3{color:var(--ink);line-height:1.3}
 .access-box h2{font-size:24px;margin:24px 0 10px}

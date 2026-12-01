@@ -173,8 +173,16 @@ input::placeholder,textarea::placeholder{color:var(--muted)}
 .nav-bar{height:78px;background:var(--surface);color:var(--ink)}
 .nav-inner{display:flex;align-items:center;gap:18px;height:100%}
 .brand{gap:8px}
-.logo-frame{width:68px;height:50px;padding:4px;background:#fff;border-radius:4px}
-.accreditation-frame{width:46px;height:46px;padding:2px;background:#fff;border-radius:50%}
+.logo-frame{width:68px;height:50px;padding:2px;background:transparent;border-radius:4px}
+.accreditation-frame{width:46px;height:46px;padding:1px;background:transparent;border-radius:50%}
+.logo-dark{display:none}
+:root[data-theme=dark] .logo-light{display:none}
+:root[data-theme=dark] .logo-dark{display:block}
+.site-footer .logo-frame,.site-footer .accreditation-frame{background:transparent}
+.site-footer .logo-light{display:none}
+.site-footer .logo-dark{display:block}
+.history-institut-logos>span{background:transparent}
+.not-found-page img{background:transparent;padding:0}
 .brand-name{font-size:15px;letter-spacing:1.2px;color:var(--ink)}
 .brand-name b{font-size:25px;letter-spacing:1.6px}
 

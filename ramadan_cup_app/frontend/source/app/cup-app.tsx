@@ -309,7 +309,8 @@ export default function CupApp({ initialCup }: { initialCup: Cup }) {
             <div className="container nav-inner">
               <Link href="/" className="brand" aria-label="Ramadan Cup Institut CIEL">
                 <span className="logo-frame">
-                  <img src={siteUrl('/assets/ciel.png')} width="107" height="76" alt="Institut CIEL" />
+                  <img className="logo-light" src={siteUrl('/assets/ciel.png')} width="107" height="76" alt="Institut CIEL" />
+                  <img className="logo-dark" src={siteUrl('/assets/ciel-white.png')} width="107" height="76" alt="Institut CIEL" />
                 </span>
                 <span className="accreditation-frame">
                   <img
@@ -441,7 +442,8 @@ export default function CupApp({ initialCup }: { initialCup: Cup }) {
             <div className="footer-brand">
               <Link href="/" className="brand">
                 <span className="logo-frame">
-                  <img src={siteUrl('/assets/ciel.png')} width="107" height="76" alt="Institut CIEL" />
+                  <img className="logo-light" src={siteUrl('/assets/ciel.png')} width="107" height="76" alt="Institut CIEL" />
+                  <img className="logo-dark" src={siteUrl('/assets/ciel-white.png')} width="107" height="76" alt="Institut CIEL" />
                 </span>
                 <span className="accreditation-frame">
                   <img
