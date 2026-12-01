@@ -371,6 +371,11 @@ function admin_mutate(): void
                 $teamId = id_value($raw['teamId'] ?? null);
                 confirm_round_bye($c, $round, $teamId);
                 break;
+            case 'matchClock':
+                $matchId = id_value($raw['id'] ?? null);
+                $command = text_value($raw['command'] ?? null, 1, 40);
+                apply_match_clock_command($c, $matchId, $command, $raw);
+                break;
             case 'scheduleBulk':
                 $updates = list_value($raw['matches'] ?? null, 1, 512);
                 foreach ($updates as $u) {
@@ -394,6 +399,12 @@ function admin_mutate(): void
             case 'match':
                 $m = match_value($raw['match'] ?? null);
                 $old = find_by_id($c['matches'], $m['id']);
+                // Prevent silent regulation duration changes once a match has started
+                if ($old && isset($old['timing']) && ($old['timing']['periodState'] ?? 'scheduled') !== 'scheduled') {
+                    $m['timing']['regulationMinutes'] = $old['timing']['regulationMinutes'];
+                    $m['timing']['firstHalfMinutes'] = $old['timing']['firstHalfMinutes'];
+                    $m['timing']['secondHalfMinutes'] = $old['timing']['secondHalfMinutes'];
+                }
                 if ($action === 'live') {
                     $m['status'] = 'live';
                     $m['validated'] = false;

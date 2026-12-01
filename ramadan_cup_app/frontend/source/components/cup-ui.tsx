@@ -23,6 +23,7 @@ import {
 import type { Cup, Lang, Team, Match, MatchEventType } from '@/lib/types';
 import { text, dateLabel, timeLabel, type Labels } from '@/lib/i18n';
 import { champion, playerName, roundByesMap } from '@/lib/tournament';
+import { computeMatchClock, periodStateLabel, useServerClock } from '@/lib/match-clock';
 import { siteUrl } from '@/urls';
 import { latestMatchMinute, designText, phaseLabels } from '@/lib/design';
 
@@ -221,8 +222,14 @@ export function EventIcon({ type }: { type: MatchEventType }) {
 export function MatchCard({ match, compact = false }: { match: Match; compact?: boolean }) {
   const { cup, lang, t, openMatch } = useCup();
   const live = isLiveScore(match);
+  const { nowMs, clockSkewMs } = useServerClock(cup.generatedAt, Boolean(live && match.timing?.running));
+  const clock = computeMatchClock(match, nowMs, clockSkewMs);
+  const timing = clock.timing;
   const minute = latestMatchMinute(match);
-  const phaseText = live && match.phase ? phaseLabels[lang][match.phase] : '';
+  const hasServerClock = Boolean(match.timing && (match.timing.running || match.timing.periodElapsedSec > 0 || match.timing.periodState !== 'scheduled'));
+  const phaseText = live
+    ? periodStateLabel(timing.periodState, lang) || (match.phase ? phaseLabels[lang][match.phase] : t.liveScores)
+    : '';
 
   return (
     <button
@@ -236,8 +243,17 @@ export function MatchCard({ match, compact = false }: { match: Match; compact?: 
           {live ? (
             <>
               <span className="live-dot" />
-              {phaseText || t.liveScores}
-              {minute !== null && <b title={designText[lang].lastMinute}>{minute}′</b>}
+              {phaseText}
+              {hasServerClock ? (
+                <b dir="ltr">{clock.formatted}</b>
+              ) : (
+                minute !== null && <b title={designText[lang].lastMinute}>{minute}′</b>
+              )}
+              {clock.activeAddedMinutes > 0 && (
+                <span className="inline-added-pill" dir="ltr">
+                  +{clock.activeAddedMinutes}m
+                </span>
+              )}
             </>
           ) : (
             matchStatusLabel(match, t)
@@ -275,6 +291,7 @@ export function MatchCard({ match, compact = false }: { match: Match; compact?: 
       <span className="match-card-bottom">
         <Clock3 size={13} />
         {dateLabel(match.date, lang, false, cup.presentation)} · {timeLabel(match.date, lang, cup.presentation)}
+        {!match.bye && <span className="card-duration"> · {timing.regulationMinutes} min</span>}
         {match.venue && <span className="card-venue"> · {match.venue}</span>}
         <ChevronRight size={15} />
       </span>
@@ -600,8 +617,13 @@ export function MatchDetail({ match, onClose }: { match: Match; onClose: () => v
   const away = cup.teams.find(team => team.id === match.away);
   const live = isLiveScore(match);
   const shown = visibleScore(match);
+  const { nowMs, clockSkewMs } = useServerClock(cup.generatedAt, Boolean(live && match.timing?.running));
+  const clock = computeMatchClock(match, nowMs, clockSkewMs);
+  const timing = clock.timing;
   const minute = latestMatchMinute(match);
-  const phaseText = live && match.phase ? phaseLabels[lang][match.phase] : '';
+  const phaseText = live
+    ? periodStateLabel(timing.periodState, lang) || (match.phase ? phaseLabels[lang][match.phase] : t.liveScores)
+    : '';
 
   return (
     <Modal title={t.matchSheet} onClose={onClose}>
@@ -610,13 +632,26 @@ export function MatchDetail({ match, onClose }: { match: Match; onClose: () => v
         <Tag tone={live ? 'red' : match.validated ? 'green' : ''}>
           {live ? (
             <>
-              <span className="live-dot" /> {phaseText || t.liveScores}
-              {minute !== null ? ` · ${minute}′` : ''}
+              <span className="live-dot" /> {phaseText}
+              {clock.paused && (lang === 'ar' ? ' · متوقف مؤقتاً' : lang === 'en' ? ' · Paused' : ' · En pause')}
+              {!match.timing && minute !== null ? ` · ${minute}′` : ''}
             </>
           ) : (
             matchStatusLabel(match, t)
           )}
         </Tag>
+        {live && !match.bye && (
+          <div className="detail-clock-bar">
+            <span className="stopwatch-digits small" dir="ltr">
+              {clock.formatted}
+            </span>
+            {clock.activeAddedMinutes > 0 && (
+              <span className="added-time-badge" dir="ltr">
+                +{clock.activeAddedMinutes} min
+              </span>
+            )}
+          </div>
+        )}
         <div className="match-versus">
           <div>
             <Crest team={home} size={65} />
@@ -645,6 +680,24 @@ export function MatchDetail({ match, onClose }: { match: Match; onClose: () => v
             <Clock3 size={14} />
             {dateLabel(match.date, lang, true, cup.presentation)} · {timeLabel(match.date, lang, cup.presentation)}
           </span>
+          {!match.bye && (
+            <span>
+              <Clock3 size={14} />
+              {lang === 'ar'
+                ? `المدة: ${timing.regulationMinutes} د (${timing.firstHalfMinutes} + ${timing.secondHalfMinutes})`
+                : lang === 'en'
+                ? `Duration: ${timing.regulationMinutes} min (${timing.firstHalfMinutes} + ${timing.secondHalfMinutes})`
+                : `Durée : ${timing.regulationMinutes} min (${timing.firstHalfMinutes} + ${timing.secondHalfMinutes})`}
+              {timing.firstHalfAddedMinutes > 0 || timing.secondHalfAddedMinutes > 0 ? (
+                <>
+                  {' · '}
+                  {timing.firstHalfAddedMinutes > 0 && `1MT +${timing.firstHalfAddedMinutes} min`}
+                  {timing.firstHalfAddedMinutes > 0 && timing.secondHalfAddedMinutes > 0 && ' / '}
+                  {timing.secondHalfAddedMinutes > 0 && `2MT +${timing.secondHalfAddedMinutes} min`}
+                </>
+              ) : null}
+            </span>
+          )}
           <span>
             <MapPin size={14} />
             {match.venue}

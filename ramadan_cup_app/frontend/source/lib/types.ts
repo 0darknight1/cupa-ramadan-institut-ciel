@@ -35,6 +35,20 @@ export type MatchEvent = {
 };
 export type MatchPhase = '' | 'first_half' | 'half_time' | 'second_half' | 'extra_time' | 'penalties';
 export type MatchStatus = 'scheduled' | 'live' | 'finished' | 'postponed' | 'cancelled';
+export type MatchPeriodState = 'scheduled' | 'first_half' | 'half_time' | 'second_half' | 'finished';
+export type MatchTiming = {
+  regulationMinutes: number;
+  firstHalfMinutes: number;
+  secondHalfMinutes: number;
+  firstHalfAddedMinutes: number;
+  secondHalfAddedMinutes: number;
+  periodState: MatchPeriodState;
+  running: boolean;
+  periodStartedAt: string | null;
+  periodElapsedSec: number;
+  firstHalfFinalSec: number;
+  secondHalfFinalSec: number;
+};
 export type Match = {
   id: string;
   round: number;
@@ -49,6 +63,7 @@ export type Match = {
   phase?: MatchPhase;
   liveMinute?: number | null;
   bye?: boolean;
+  timing?: MatchTiming;
   homeScore: number | null;
   awayScore: number | null;
   homePenalties: number | null;

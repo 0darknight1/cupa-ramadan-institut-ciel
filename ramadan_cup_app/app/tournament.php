@@ -255,17 +255,315 @@ function settings_value(mixed $s, ?array $existing = null): array
     return $s;
 }
 
+function default_match_timing(?array $m = null): array
+{
+    $status = $m['status'] ?? 'scheduled';
+    $phase = $m['phase'] ?? '';
+    $periodState = 'scheduled';
+    if ($status === 'finished' || !empty($m['validated'])) {
+        $periodState = 'finished';
+    } elseif ($status === 'live') {
+        $periodState = in_array($phase, ['first_half', 'half_time', 'second_half'], true) ? $phase : 'first_half';
+    }
+    return [
+        'regulationMinutes' => 40,
+        'firstHalfMinutes' => 20,
+        'secondHalfMinutes' => 20,
+        'firstHalfAddedMinutes' => 0,
+        'secondHalfAddedMinutes' => 0,
+        'periodState' => $periodState,
+        'running' => false,
+        'periodStartedAt' => null,
+        'periodElapsedSec' => 0,
+        'firstHalfFinalSec' => 0,
+        'secondHalfFinalSec' => 0,
+    ];
+}
+
+function validate_positive_minutes(mixed $raw, string $label): int
+{
+    if ($raw === null || (is_string($raw) && trim($raw) === '')) {
+        throw new CupError("Veuillez saisir $label.");
+    }
+    if (is_bool($raw) || is_float($raw)) {
+        throw new CupError("$label doit être un nombre entier de minutes.");
+    }
+    if (is_string($raw)) {
+        $s = trim($raw);
+        if (str_contains($s, '.') || str_contains($s, ',') || !preg_match('/^-?\d+$/D', $s)) {
+            throw new CupError("$label doit être un nombre entier de minutes.");
+        }
+        $v = (int)$s;
+    } elseif (is_int($raw)) {
+        $v = $raw;
+    } else {
+        throw new CupError("$label doit être un nombre entier de minutes.");
+    }
+    if ($v <= 0) {
+        throw new CupError("$label doit être strictement supérieure à 0 minute.");
+    }
+    if ($v > 180) {
+        throw new CupError("$label ne peut pas dépasser 180 minutes.");
+    }
+    return $v;
+}
+
+function validate_match_duration(mixed $regRaw, mixed $h1Raw, mixed $h2Raw): array
+{
+    $reg = validate_positive_minutes($regRaw, 'La durée réglementaire totale');
+    $h1 = validate_positive_minutes($h1Raw, 'La durée de la première mi-temps');
+    $h2 = validate_positive_minutes($h2Raw, 'La durée de la deuxième mi-temps');
+    if ($reg !== $h1 + $h2) {
+        throw new CupError('La durée réglementaire totale doit être égale à la somme de la première et de la deuxième mi-temps.');
+    }
+    return [
+        'regulationMinutes' => $reg,
+        'firstHalfMinutes' => $h1,
+        'secondHalfMinutes' => $h2,
+    ];
+}
+
+function timing_value(mixed $t, ?array $matchContext = null): array
+{
+    $base = default_match_timing($matchContext);
+    if ($t === null) {
+        return $base;
+    }
+    if (!is_array($t) || array_is_list($t)) {
+        invalid();
+    }
+    $t = array_merge($base, $t);
+    $t = obj($t, [
+        'regulationMinutes',
+        'firstHalfMinutes',
+        'secondHalfMinutes',
+        'firstHalfAddedMinutes',
+        'secondHalfAddedMinutes',
+        'periodState',
+        'running',
+        'periodStartedAt',
+        'periodElapsedSec',
+        'firstHalfFinalSec',
+        'secondHalfFinalSec',
+    ]);
+    $dur = validate_match_duration($t['regulationMinutes'], $t['firstHalfMinutes'], $t['secondHalfMinutes']);
+    $t['regulationMinutes'] = $dur['regulationMinutes'];
+    $t['firstHalfMinutes'] = $dur['firstHalfMinutes'];
+    $t['secondHalfMinutes'] = $dur['secondHalfMinutes'];
+    $t['firstHalfAddedMinutes'] = int_value($t['firstHalfAddedMinutes'], 0, 30);
+    $t['secondHalfAddedMinutes'] = int_value($t['secondHalfAddedMinutes'], 0, 30);
+    $t['periodState'] = choice($t['periodState'], ['scheduled', 'first_half', 'half_time', 'second_half', 'finished']);
+    $t['running'] = boolean($t['running']);
+    $t['periodStartedAt'] = $t['periodStartedAt'] === null ? null : date_value($t['periodStartedAt']);
+    $t['periodElapsedSec'] = int_value($t['periodElapsedSec'], 0, 86400);
+    $t['firstHalfFinalSec'] = int_value($t['firstHalfFinalSec'], 0, 86400);
+    $t['secondHalfFinalSec'] = int_value($t['secondHalfFinalSec'], 0, 86400);
+    if (!$t['running']) {
+        $t['periodStartedAt'] = null;
+    }
+    return $t;
+}
+
+function current_period_elapsed_sec(array $timing, ?int $nowSec = null): int
+{
+    $base = (int)($timing['periodElapsedSec'] ?? 0);
+    if (!empty($timing['running']) && !empty($timing['periodStartedAt'])) {
+        $startedTs = strtotime((string)$timing['periodStartedAt']);
+        $now = $nowSec ?? time();
+        if ($startedTs !== false && $now > $startedTs) {
+            return $base + ($now - $startedTs);
+        }
+    }
+    return $base;
+}
+
+function apply_match_clock_command(array &$c, string $matchId, string $command, array $raw): void
+{
+    $idx = null;
+    foreach ($c['matches'] as $i => $row) {
+        if ($row['id'] === $matchId) {
+            $idx = $i;
+            break;
+        }
+    }
+    if ($idx === null) {
+        throw new CupError('Match introuvable.');
+    }
+    $m = &$c['matches'][$idx];
+    if (!empty($m['bye'])) {
+        throw new CupError('Le chronomètre ne s’applique pas à une exemption.');
+    }
+    if (!empty($m['validated'])) {
+        throw new CupError('Ce match est déjà validé. Rouvrez-le d’abord si une correction est nécessaire.');
+    }
+    $t = timing_value($m['timing'] ?? null, $m);
+    $nowIso = now_iso();
+    $nowSec = time();
+
+    switch ($command) {
+        case 'configureDuration':
+            if ($t['periodState'] !== 'scheduled' || in_array($m['status'], ['live', 'finished'], true)) {
+                throw new CupError('Impossible de modifier la durée réglementaire une fois le match commencé.');
+            }
+            $dur = validate_match_duration(
+                $raw['regulationMinutes'] ?? null,
+                $raw['firstHalfMinutes'] ?? null,
+                $raw['secondHalfMinutes'] ?? null
+            );
+            $t['regulationMinutes'] = $dur['regulationMinutes'];
+            $t['firstHalfMinutes'] = $dur['firstHalfMinutes'];
+            $t['secondHalfMinutes'] = $dur['secondHalfMinutes'];
+            break;
+
+        case 'setAddedTime':
+            $half = int_value($raw['half'] ?? null, 1, 2);
+            $minsRaw = $raw['minutes'] ?? null;
+            if ($minsRaw === null || (is_string($minsRaw) && trim($minsRaw) === '')) {
+                throw new CupError('Veuillez saisir le temps additionnel en minutes (0 ou plus).');
+            }
+            if (is_float($minsRaw) || (is_string($minsRaw) && (str_contains($minsRaw, '.') || str_contains($minsRaw, ',')))) {
+                throw new CupError('Le temps additionnel doit être un nombre entier de minutes.');
+            }
+            $mins = is_string($minsRaw) && preg_match('/^-?\d+$/D', trim($minsRaw)) ? (int)trim($minsRaw) : (is_int($minsRaw) ? $minsRaw : -1);
+            if ($mins < 0 || $mins > 30) {
+                throw new CupError('Le temps additionnel doit être compris entre 0 et 30 minutes.');
+            }
+            if ($half === 1) {
+                if (!in_array($t['periodState'], ['scheduled', 'first_half'], true)) {
+                    throw new CupError('Le temps additionnel de la première mi-temps ne peut plus être modifié après sa fin.');
+                }
+                $t['firstHalfAddedMinutes'] = $mins;
+            } else {
+                if (!in_array($t['periodState'], ['scheduled', 'first_half', 'half_time', 'second_half'], true)) {
+                    throw new CupError('Le temps additionnel de la deuxième mi-temps ne peut plus être modifié après la fin du match.');
+                }
+                $t['secondHalfAddedMinutes'] = $mins;
+            }
+            if ($m['status'] === 'live' && $m['livePublished']) {
+                $m['liveUpdatedAt'] = $nowIso;
+            }
+            break;
+
+        case 'startFirstHalf':
+            if (!$m['home'] || !$m['away']) {
+                throw new CupError('Les deux équipes doivent être définies avant de démarrer le match.');
+            }
+            if ($t['periodState'] !== 'scheduled') {
+                throw new CupError('La première mi-temps a déjà été démarrée ou terminée.');
+            }
+            $t['periodState'] = 'first_half';
+            $t['running'] = true;
+            $t['periodElapsedSec'] = 0;
+            $t['periodStartedAt'] = $nowIso;
+            $t['firstHalfFinalSec'] = 0;
+            $m['status'] = 'live';
+            $m['phase'] = 'first_half';
+            $m['livePublished'] = true;
+            $m['liveUpdatedAt'] = $nowIso;
+            $m['homeScore'] ??= 0;
+            $m['awayScore'] ??= 0;
+            $m['liveMinute'] = 0;
+            break;
+
+        case 'pause':
+            if (!in_array($t['periodState'], ['first_half', 'second_half'], true)) {
+                throw new CupError('Aucune période active à mettre en pause.');
+            }
+            if (!$t['running']) {
+                throw new CupError('Le chronomètre est déjà en pause.');
+            }
+            $elapsed = current_period_elapsed_sec($t, $nowSec);
+            $t['periodElapsedSec'] = $elapsed;
+            $t['running'] = false;
+            $t['periodStartedAt'] = null;
+            $displaySec = $t['periodState'] === 'second_half' ? ($t['firstHalfMinutes'] * 60 + $elapsed) : $elapsed;
+            $m['liveMinute'] = intdiv($displaySec, 60);
+            $m['liveUpdatedAt'] = $nowIso;
+            break;
+
+        case 'resume':
+            if (!in_array($t['periodState'], ['first_half', 'second_half'], true)) {
+                throw new CupError('Aucune période active à reprendre.');
+            }
+            if ($t['running']) {
+                throw new CupError('Le chronomètre est déjà en cours.');
+            }
+            $t['running'] = true;
+            $t['periodStartedAt'] = $nowIso;
+            $m['status'] = 'live';
+            $m['livePublished'] = true;
+            $m['liveUpdatedAt'] = $nowIso;
+            break;
+
+        case 'endFirstHalf':
+            if ($t['periodState'] !== 'first_half') {
+                throw new CupError('La première mi-temps doit être en cours pour être terminée.');
+            }
+            $t['firstHalfFinalSec'] = current_period_elapsed_sec($t, $nowSec);
+            $t['periodElapsedSec'] = 0;
+            $t['running'] = false;
+            $t['periodStartedAt'] = null;
+            $t['periodState'] = 'half_time';
+            $m['status'] = 'live';
+            $m['phase'] = 'half_time';
+            $m['livePublished'] = true;
+            $m['liveMinute'] = $t['firstHalfMinutes'];
+            $m['liveUpdatedAt'] = $nowIso;
+            break;
+
+        case 'startSecondHalf':
+            if ($t['periodState'] !== 'half_time') {
+                throw new CupError('Terminez d’abord la première mi-temps avant de démarrer la deuxième mi-temps.');
+            }
+            $t['periodState'] = 'second_half';
+            $t['running'] = true;
+            $t['periodElapsedSec'] = 0;
+            $t['periodStartedAt'] = $nowIso;
+            $t['secondHalfFinalSec'] = 0;
+            $m['status'] = 'live';
+            $m['phase'] = 'second_half';
+            $m['livePublished'] = true;
+            $m['liveMinute'] = $t['firstHalfMinutes'];
+            $m['liveUpdatedAt'] = $nowIso;
+            break;
+
+        case 'endSecondHalf':
+            if ($t['periodState'] !== 'second_half') {
+                throw new CupError('La deuxième mi-temps doit être en cours pour être terminée.');
+            }
+            $t['secondHalfFinalSec'] = current_period_elapsed_sec($t, $nowSec);
+            $t['periodElapsedSec'] = 0;
+            $t['running'] = false;
+            $t['periodStartedAt'] = null;
+            $t['periodState'] = 'finished';
+            $m['status'] = 'finished';
+            $m['phase'] = '';
+            $m['livePublished'] = false;
+            $m['liveMinute'] = $t['regulationMinutes'];
+            $m['liveUpdatedAt'] = $nowIso;
+            // Important: do NOT automatically validate or declare a winner!
+            break;
+
+        default:
+            throw new CupError('Commande de chronomètre inconnue.');
+    }
+
+    $m['timing'] = $t;
+    unset($m);
+}
+
 function match_value(mixed $m): array
 {
-    $m = is_array($m) ? array_merge(['livePublished' => false, 'liveUpdatedAt' => null, 'phase' => '', 'liveMinute' => null, 'bye' => false], $m) : $m;
-    $m = obj($m, ['livePublished', 'liveUpdatedAt', 'phase', 'liveMinute', 'bye', 'id', 'round', 'position', 'home', 'away', 'sourceHome', 'sourceAway', 'date', 'venue', 'status', 'homeScore', 'awayScore', 'homePenalties', 'awayPenalties', 'events', 'validated', 'winnerId']);
+    $m = is_array($m) ? array_merge(['livePublished' => false, 'liveUpdatedAt' => null, 'phase' => '', 'liveMinute' => null, 'bye' => false, 'timing' => null], $m) : $m;
+    $m = obj($m, ['livePublished', 'liveUpdatedAt', 'phase', 'liveMinute', 'bye', 'timing', 'id', 'round', 'position', 'home', 'away', 'sourceHome', 'sourceAway', 'date', 'venue', 'status', 'homeScore', 'awayScore', 'homePenalties', 'awayPenalties', 'events', 'validated', 'winnerId']);
     $m['livePublished'] = boolean($m['livePublished']);
     if ($m['liveUpdatedAt'] !== null) {
         $m['liveUpdatedAt'] = date_value($m['liveUpdatedAt']);
     }
     $m['phase'] = choice($m['phase'], ['', 'first_half', 'half_time', 'second_half', 'extra_time', 'penalties']);
-    $m['liveMinute'] = $m['liveMinute'] === null ? null : int_value($m['liveMinute'], 0, 150);
+    $m['liveMinute'] = $m['liveMinute'] === null ? null : int_value($m['liveMinute'], 0, 240);
     $m['bye'] = boolean($m['bye']);
+    $m['timing'] = timing_value($m['timing'], $m);
 
     $m['id'] = id_value($m['id']);
     $m['round'] = int_value($m['round'], 0, 12);
@@ -464,6 +762,12 @@ function reset_following(array &$c, string $id): void
             $m['liveMinute'] = null;
             $m['homeScore'] = $m['awayScore'] = $m['homePenalties'] = $m['awayPenalties'] = null;
             $m['events'] = [];
+            $prevTiming = is_array($m['timing'] ?? null) ? $m['timing'] : default_match_timing();
+            $m['timing'] = array_merge(default_match_timing(), [
+                'regulationMinutes' => $prevTiming['regulationMinutes'] ?? 40,
+                'firstHalfMinutes' => $prevTiming['firstHalfMinutes'] ?? 20,
+                'secondHalfMinutes' => $prevTiming['secondHalfMinutes'] ?? 20,
+            ]);
         }
     }
     unset($m);
@@ -714,6 +1018,7 @@ function build_knockout_bracket(mixed $participantsRaw, array $slotTeamIds, stri
                 'winnerId' => null,
                 'livePublished' => false,
                 'liveUpdatedAt' => null,
+                'timing' => default_match_timing(),
             ];
         }
     }
@@ -909,6 +1214,7 @@ function normalize_loaded_events(array &$cup): void
         $match['phase'] = $match['phase'] ?? '';
         $match['liveMinute'] = $match['liveMinute'] ?? null;
         $match['bye'] = ($match['bye'] ?? false) === true;
+        $match['timing'] = timing_value($match['timing'] ?? null, $match);
         foreach ($match['events'] as $i => &$event) {
             $event['id'] = $event['id'] ?? 'legacy-' . substr(hash('sha256', $match['id'] . ':' . $i . ':' . json_encode($event, JSON_THROW_ON_ERROR)), 0, 24);
             $event['minute'] = $event['minute'] ?? null;
@@ -931,7 +1237,7 @@ function event_value(mixed $e): array
         'id' => isset($e['id']) ? id_value($e['id']) : null,
         'playerId' => id_value($e['playerId']),
         'type' => choice($e['type'], $allowedTypes),
-        'minute' => isset($e['minute']) ? int_value($e['minute'], 0, 150) : null,
+        'minute' => isset($e['minute']) ? int_value($e['minute'], 0, 240) : null,
         'occurredAt' => isset($e['occurredAt']) ? date_value($e['occurredAt']) : null,
         'recordedAt' => isset($e['recordedAt']) ? date_value($e['recordedAt']) : null,
     ];

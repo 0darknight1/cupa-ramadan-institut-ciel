@@ -9,15 +9,19 @@ import {
   BookOpen,
   CalendarDays,
   Check,
+  Clock3,
   Download,
   GitBranch,
   Goal,
   KeyRound,
   Lock,
+  Pause,
+  Play,
   Plus,
   Radio,
   Save,
   Shield,
+  Square,
   Trash2,
   Trophy,
   UserPlus,
@@ -28,6 +32,13 @@ import { Crest, Empty, Modal, Notice, Tag, useCup, matchStatusLabel } from '@/co
 import { dateLabel, timeLabel } from '@/lib/i18n';
 import { phaseLabels } from '@/lib/design';
 import { defaultRules } from '@/lib/rules-default';
+import {
+  computeMatchClock,
+  normalizeTiming,
+  periodStateLabel,
+  useServerClock,
+  validateMatchDuration,
+} from '@/lib/match-clock';
 import {
   evenBracketPlan,
   normalize,
@@ -1049,7 +1060,7 @@ export function AdminSchedule({ busy, mutate }: { busy: boolean; mutate: MutateF
   );
 }
 
-/** 5. LIVE SCORE CONTROL CONSOLE */
+/** 5. LIVE SCORE, MATCH DURATION & SERVER-SYNCED STOPWATCH CONSOLE */
 export function AdminLiveConsole({
   busy,
   mutate,
@@ -1066,9 +1077,29 @@ export function AdminLiveConsole({
   );
   const match = cup.matches.find(m => m.id === activeId) ?? playable[0];
 
+  const matchTiming = match ? normalizeTiming(match) : null;
+  const { nowMs, clockSkewMs } = useServerClock(cup.generatedAt, Boolean(matchTiming?.running));
+
+  const [regInput, setRegInput] = useState<string>(String(matchTiming?.regulationMinutes ?? 40));
+  const [h1Input, setH1Input] = useState<string>(String(matchTiming?.firstHalfMinutes ?? 20));
+  const [h2Input, setH2Input] = useState<string>(String(matchTiming?.secondHalfMinutes ?? 20));
+  const [add1Input, setAdd1Input] = useState<string>(String(matchTiming?.firstHalfAddedMinutes ?? 0));
+  const [add2Input, setAdd2Input] = useState<string>(String(matchTiming?.secondHalfAddedMinutes ?? 0));
+
   const [evPlayer, setEvPlayer] = useState('');
   const [evType, setEvType] = useState<MatchEventType>('goal');
   const [evMinute, setEvMinute] = useState('');
+
+  // Sync duration & added time inputs whenever active match or server revision changes
+  useEffect(() => {
+    if (!match) return;
+    const mt = normalizeTiming(match);
+    setRegInput(String(mt.regulationMinutes));
+    setH1Input(String(mt.firstHalfMinutes));
+    setH2Input(String(mt.secondHalfMinutes));
+    setAdd1Input(String(mt.firstHalfAddedMinutes));
+    setAdd2Input(String(mt.secondHalfAddedMinutes));
+  }, [match?.id, cup.revision]);
 
   if (!match) {
     return (
@@ -1081,12 +1112,55 @@ export function AdminLiveConsole({
     );
   }
 
+  const clock = computeMatchClock(match, nowMs, clockSkewMs);
+  const timing = clock.timing;
+  const durationLocked = timing.periodState !== 'scheduled' || match.status === 'live' || match.status === 'finished';
+  const durCheck = validateMatchDuration(regInput, h1Input, h2Input, lang);
+
   const home = cup.teams.find(tm => tm.id === match.home);
   const away = cup.teams.find(tm => tm.id === match.away);
   const allMatchPlayers = [
     ...(home?.players ?? []).map(p => ({ ...p, teamName: home?.name ?? '', side: 'home' as const })),
     ...(away?.players ?? []).map(p => ({ ...p, teamName: away?.name ?? '', side: 'away' as const })),
   ];
+
+  function onRegulationChange(raw: string) {
+    setRegInput(raw);
+    const trimmed = raw.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const total = Number(trimmed);
+      if (total >= 2 && total <= 360) {
+        const half1 = Math.floor(total / 2);
+        const half2 = total - half1;
+        setH1Input(String(half1));
+        setH2Input(String(half2));
+      }
+    }
+  }
+
+  async function runClock(command: string, extra: Record<string, unknown> = {}) {
+    await mutate({ action: 'matchClock', id: match.id, command, ...extra });
+  }
+
+  async function saveDuration(e: FormEvent) {
+    e.preventDefault();
+    if (durationLocked || !durCheck.valid) return;
+    await runClock('configureDuration', {
+      regulationMinutes: durCheck.regulationMinutes,
+      firstHalfMinutes: durCheck.firstHalfMinutes,
+      secondHalfMinutes: durCheck.secondHalfMinutes,
+    });
+  }
+
+  async function saveAddedTime(half: 1 | 2, rawVal: string) {
+    const s = rawVal.trim();
+    if (!/^\d+$/.test(s)) return;
+    const minutes = Number(s);
+    if (minutes < 0 || minutes > 30) return;
+    if (half === 1) setAdd1Input(String(minutes));
+    else setAdd2Input(String(minutes));
+    await runClock('setAddedTime', { half, minutes });
+  }
 
   async function savePatch(patch: Partial<Match>, publishLive = true) {
     const next: Match = {
@@ -1102,7 +1176,11 @@ export function AdminLiveConsole({
     e.preventDefault();
     const pid = evPlayer || allMatchPlayers[0]?.id;
     if (!pid) return;
-    const min = evMinute === '' ? match.liveMinute ?? null : Number(evMinute);
+    const fallbackMin =
+      timing.periodState === 'first_half' || timing.periodState === 'second_half'
+        ? Math.max(1, clock.currentMinute + 1)
+        : match.liveMinute ?? null;
+    const min = evMinute === '' ? fallbackMin : Number(evMinute);
     const ev = { ...newMatchEvent(pid, evType), minute: min };
     const pInfo = allMatchPlayers.find(p => p.id === pid);
     let hScore = match.homeScore ?? 0;
@@ -1116,19 +1194,26 @@ export function AdminLiveConsole({
     }
     await savePatch(
       {
-        status: 'live',
-        livePublished: true,
+        status: match.status === 'finished' ? 'finished' : 'live',
+        livePublished: match.status !== 'finished',
         homeScore: hScore,
         awayScore: aScore,
         liveMinute: min,
         events: [...match.events, ev],
       },
-      true
+      match.status !== 'finished'
     );
     setEvMinute('');
   }
 
-  const phases: MatchPhase[] = ['first_half', 'half_time', 'second_half', 'extra_time', 'penalties'];
+  const durationPresets: Array<[number, number, number]> = [
+    [40, 20, 20],
+    [60, 30, 30],
+    [90, 45, 45],
+  ];
+
+  const canEditAdd1 = timing.periodState === 'scheduled' || timing.periodState === 'first_half';
+  const canEditAdd2 = timing.periodState !== 'finished';
 
   return (
     <div className="admin-stack">
@@ -1141,12 +1226,107 @@ export function AdminLiveConsole({
             {playable.map(m => (
               <option key={m.id} value={m.id}>
                 {cup.teams.find(x => x.id === m.home)?.name} vs {cup.teams.find(x => x.id === m.away)?.name} (
-                {matchStatusLabel(m, t)})
+                {periodStateLabel(normalizeTiming(m).periodState, lang)})
               </option>
             ))}
           </select>
         </div>
 
+        {/* 1. Regulation Duration Configuration (editable BEFORE start, locked during/after match) */}
+        <form className="clock-duration-panel" onSubmit={saveDuration} noValidate>
+          <div className="clock-section-head">
+            <h3>
+              <Clock3 size={17} />{' '}
+              {lang === 'ar'
+                ? 'مدة المباراة القانونية (قبل الانطلاق)'
+                : lang === 'en'
+                ? 'Regulation match duration (before kickoff)'
+                : 'Durée réglementaire du match (avant le coup d’envoi)'}
+            </h3>
+            {durationLocked ? (
+              <Tag tone="gold">
+                <Lock size={12} /> {timing.regulationMinutes} min ({timing.firstHalfMinutes} + {timing.secondHalfMinutes})
+              </Tag>
+            ) : (
+              <div className="preset-chips compact-chips">
+                {durationPresets.map(([tot, p1, p2]) => (
+                  <button
+                    key={tot}
+                    type="button"
+                    className={`btn btn-ghost chip-btn ${regInput === String(tot) && h1Input === String(p1) && h2Input === String(p2) ? 'active' : ''}`}
+                    onClick={() => {
+                      setRegInput(String(tot));
+                      setH1Input(String(p1));
+                      setH2Input(String(p2));
+                    }}
+                  >
+                    {tot} min ({p1}+{p2})
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {!durationLocked && (
+            <>
+              <div className="form-grid">
+                <label className="field">
+                  <span>
+                    {lang === 'ar' ? 'المدة الإجمالية (دقائق)' : lang === 'en' ? 'Total regulation (min)' : 'Durée réglementaire totale (min)'}
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={regInput}
+                    onChange={e => onRegulationChange(e.target.value)}
+                  />
+                </label>
+                <label className="field">
+                  <span>
+                    {lang === 'ar' ? 'الشوط الأول (دقائق)' : lang === 'en' ? 'First half (min)' : 'Première mi-temps (min)'}
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={h1Input}
+                    onChange={e => setH1Input(e.target.value)}
+                  />
+                </label>
+                <label className="field">
+                  <span>
+                    {lang === 'ar' ? 'الشوط الثاني (دقائق)' : lang === 'en' ? 'Second half (min)' : 'Deuxième mi-temps (min)'}
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={h2Input}
+                    onChange={e => setH2Input(e.target.value)}
+                  />
+                </label>
+              </div>
+              {!durCheck.valid && (
+                <p className="field-error-msg" role="alert">
+                  {durCheck.error}
+                </p>
+              )}
+              <div className="review-actions">
+                <button className="btn btn-navy" disabled={busy || !durCheck.valid}>
+                  <Save size={15} />{' '}
+                  {lang === 'ar' ? 'حفظ مدة المباراة' : lang === 'en' ? 'Save match duration' : 'Enregistrer la durée'}
+                </button>
+                <span className="form-help" style={{ margin: 0 }}>
+                  {lang === 'ar'
+                    ? 'الاستراحة والوقت الإضافي لا يدخلان في المدة القانونية.'
+                    : lang === 'en'
+                    ? 'Half-time break and added time are excluded from regulation duration.'
+                    : 'La pause mi-temps et le temps additionnel ne font pas partie de la durée réglementaire.'}
+                </span>
+              </div>
+            </>
+          )}
+        </form>
+
+        {/* 2. Scoreboard & Official Server-Synced Stopwatch */}
         <div className="live-console-board">
           <div className="live-console-team">
             <Crest team={home} size={46} />
@@ -1165,7 +1345,7 @@ export function AdminLiveConsole({
                 type="button"
                 className="btn btn-navy"
                 disabled={busy}
-                onClick={() => savePatch({ homeScore: (match.homeScore ?? 0) + 1 }, true)}
+                onClick={() => savePatch({ homeScore: (match.homeScore ?? 0) + 1 }, match.status !== 'finished')}
               >
                 +
               </button>
@@ -1173,27 +1353,28 @@ export function AdminLiveConsole({
           </div>
 
           <div className="live-console-center">
-            <Tag tone={match.livePublished ? 'red' : ''}>
-              {match.livePublished ? t.liveScores : matchStatusLabel(match, t)}
+            <Tag tone={clock.running ? 'red' : timing.periodState === 'half_time' ? 'gold' : timing.periodState === 'finished' ? 'green' : ''}>
+              {clock.running && <span className="live-dot" />}
+              {periodStateLabel(timing.periodState, lang)}
+              {clock.paused && (lang === 'ar' ? ' · متوقف مؤقتاً' : lang === 'en' ? ' · Paused' : ' · En pause')}
             </Tag>
-            <div className="live-minute-box">
-              <label>
-                <span>{t.liveMinuteLabel}</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={150}
-                  value={match.liveMinute ?? ''}
-                  placeholder="0"
-                  onChange={e =>
-                    void savePatch(
-                      { liveMinute: e.target.value === '' ? null : Number(e.target.value) },
-                      match.status === 'live'
-                    )
-                  }
-                />
-              </label>
+            <div className="stopwatch-readout" aria-live="off">
+              <span className="stopwatch-digits" dir="ltr">
+                {clock.formatted}
+              </span>
+              {clock.activeAddedMinutes > 0 && (
+                <span className="added-time-badge" dir="ltr">
+                  +{clock.activeAddedMinutes} min
+                </span>
+              )}
             </div>
+            <small className="clock-meta-caption">
+              {lang === 'ar'
+                ? `المدة القانونية: ${timing.regulationMinutes} د (${timing.firstHalfMinutes} + ${timing.secondHalfMinutes})`
+                : lang === 'en'
+                ? `Regulation: ${timing.regulationMinutes} min (${timing.firstHalfMinutes} + ${timing.secondHalfMinutes})`
+                : `Durée prévue : ${timing.regulationMinutes} min (${timing.firstHalfMinutes} + ${timing.secondHalfMinutes})`}
+            </small>
           </div>
 
           <div className="live-console-team">
@@ -1213,7 +1394,7 @@ export function AdminLiveConsole({
                 type="button"
                 className="btn btn-navy"
                 disabled={busy}
-                onClick={() => savePatch({ awayScore: (match.awayScore ?? 0) + 1 }, true)}
+                onClick={() => savePatch({ awayScore: (match.awayScore ?? 0) + 1 }, match.status !== 'finished')}
               >
                 +
               </button>
@@ -1221,55 +1402,184 @@ export function AdminLiveConsole({
           </div>
         </div>
 
-        <div className="live-phase-bar">
-          {phases.map(p => (
-            <button
-              key={p}
-              type="button"
-              disabled={busy}
-              className={`btn btn-ghost chip-btn ${match.phase === p && match.livePublished ? 'active' : ''}`}
-              onClick={() => savePatch({ status: 'live', livePublished: true, phase: p }, true)}
-            >
-              {phaseLabels[lang][p]}
-            </button>
-          ))}
-        </div>
-
+        {/* 3. Period & Stopwatch State-Machine Commands */}
         <div className="review-actions live-status-actions">
-          <button
-            type="button"
-            className="btn btn-red"
-            disabled={busy}
-            onClick={() => savePatch({ status: 'live', livePublished: true, phase: match.phase || 'first_half' }, true)}
-          >
-            <Radio size={15} /> {match.livePublished ? t.liveUpdate : t.liveStart}
-          </button>
+          {timing.periodState === 'scheduled' && (
+            <button
+              type="button"
+              className="btn btn-red"
+              disabled={busy}
+              onClick={() => void runClock('startFirstHalf')}
+            >
+              <Play size={15} />{' '}
+              {lang === 'ar' ? 'بدء الشوط الأول' : lang === 'en' ? 'Start 1st half' : 'Démarrer la 1re mi-temps'}
+            </button>
+          )}
+
+          {(timing.periodState === 'first_half' || timing.periodState === 'second_half') && (
+            <>
+              {clock.running ? (
+                <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void runClock('pause')}>
+                  <Pause size={15} /> {lang === 'ar' ? 'إيقاف مؤقت' : lang === 'en' ? 'Pause clock' : 'Mettre en pause'}
+                </button>
+              ) : (
+                <button type="button" className="btn btn-red" disabled={busy} onClick={() => void runClock('resume')}>
+                  <Play size={15} /> {lang === 'ar' ? 'استئناف' : lang === 'en' ? 'Resume clock' : 'Reprendre le chrono'}
+                </button>
+              )}
+            </>
+          )}
+
+          {timing.periodState === 'first_half' && (
+            <button type="button" className="btn btn-navy" disabled={busy} onClick={() => void runClock('endFirstHalf')}>
+              <Square size={14} />{' '}
+              {lang === 'ar' ? 'إنهاء الشوط الأول' : lang === 'en' ? 'End 1st half' : 'Terminer la 1re mi-temps'}
+            </button>
+          )}
+
+          {timing.periodState === 'half_time' && (
+            <button type="button" className="btn btn-red" disabled={busy} onClick={() => void runClock('startSecondHalf')}>
+              <Play size={15} />{' '}
+              {lang === 'ar'
+                ? `بدء الشوط الثاني (من ${timing.firstHalfMinutes}:00)`
+                : lang === 'en'
+                ? `Start 2nd half (at ${timing.firstHalfMinutes}:00)`
+                : `Démarrer la 2e mi-temps (à ${timing.firstHalfMinutes}:00)`}
+            </button>
+          )}
+
+          {timing.periodState === 'second_half' && (
+            <button type="button" className="btn btn-navy" disabled={busy} onClick={() => void runClock('endSecondHalf')}>
+              <Square size={14} />{' '}
+              {lang === 'ar' ? 'إنهاء الشوط الثاني' : lang === 'en' ? 'End 2nd half' : 'Terminer la 2e mi-temps'}
+            </button>
+          )}
+
           <button
             type="button"
             className="btn btn-navy"
             disabled={busy}
             onClick={() => onEditMatch({ ...structuredClone(match), status: 'finished' })}
           >
-            <Check size={15} /> {t.matchFinished} / {t.validateResult}
+            <Check size={15} /> {t.validateResult}
           </button>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            disabled={busy}
-            onClick={() => savePatch({ status: 'postponed', livePublished: false, phase: '' }, false)}
-          >
-            {t.matchPostponed}
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost red-text"
-            disabled={busy}
-            onClick={() => savePatch({ status: 'cancelled', livePublished: false, phase: '' }, false)}
-          >
-            {t.cancelled}
-          </button>
+
+          {timing.periodState === 'scheduled' && (
+            <>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={busy}
+                onClick={() => savePatch({ status: 'postponed', livePublished: false, phase: '' }, false)}
+              >
+                {t.matchPostponed}
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost red-text"
+                disabled={busy}
+                onClick={() => savePatch({ status: 'cancelled', livePublished: false, phase: '' }, false)}
+              >
+                {t.cancelled}
+              </button>
+            </>
+          )}
         </div>
 
+        {/* 4. Independent Manual Added Time (Referee Stoppage Time) per Half */}
+        <div className="added-time-grid">
+          <div className={`added-time-card ${timing.periodState === 'first_half' ? 'is-active' : ''}`}>
+            <div className="added-time-head">
+              <strong>
+                {lang === 'ar'
+                  ? 'الوقت بدل الضائع — الشوط الأول'
+                  : lang === 'en'
+                  ? 'Added time — 1st half'
+                  : 'Temps additionnel — 1re mi-temps'}
+              </strong>
+              <span className="added-time-badge" dir="ltr">
+                +{timing.firstHalfAddedMinutes} min
+              </span>
+            </div>
+            <div className="added-time-chips">
+              {[0, 1, 2, 3, 4, 5].map(v => (
+                <button
+                  key={v}
+                  type="button"
+                  disabled={busy || !canEditAdd1}
+                  className={`btn btn-ghost chip-btn ${timing.firstHalfAddedMinutes === v ? 'active' : ''}`}
+                  onClick={() => void saveAddedTime(1, String(v))}
+                >
+                  +{v}
+                </button>
+              ))}
+              <input
+                type="number"
+                min={0}
+                max={30}
+                disabled={busy || !canEditAdd1}
+                aria-label="Added time 1st half"
+                value={add1Input}
+                onChange={e => setAdd1Input(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn btn-navy"
+                disabled={busy || !canEditAdd1}
+                onClick={() => void saveAddedTime(1, add1Input)}
+              >
+                OK
+              </button>
+            </div>
+          </div>
+
+          <div className={`added-time-card ${timing.periodState === 'second_half' ? 'is-active' : ''}`}>
+            <div className="added-time-head">
+              <strong>
+                {lang === 'ar'
+                  ? 'الوقت بدل الضائع — الشوط الثاني'
+                  : lang === 'en'
+                  ? 'Added time — 2nd half'
+                  : 'Temps additionnel — 2e mi-temps'}
+              </strong>
+              <span className="added-time-badge" dir="ltr">
+                +{timing.secondHalfAddedMinutes} min
+              </span>
+            </div>
+            <div className="added-time-chips">
+              {[0, 1, 2, 3, 4, 5].map(v => (
+                <button
+                  key={v}
+                  type="button"
+                  disabled={busy || !canEditAdd2}
+                  className={`btn btn-ghost chip-btn ${timing.secondHalfAddedMinutes === v ? 'active' : ''}`}
+                  onClick={() => void saveAddedTime(2, String(v))}
+                >
+                  +{v}
+                </button>
+              ))}
+              <input
+                type="number"
+                min={0}
+                max={30}
+                disabled={busy || !canEditAdd2}
+                aria-label="Added time 2nd half"
+                value={add2Input}
+                onChange={e => setAdd2Input(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn btn-navy"
+                disabled={busy || !canEditAdd2}
+                onClick={() => void saveAddedTime(2, add2Input)}
+              >
+                OK
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* 5. Quick Event Form (Goals, Own Goals, Cards, Injuries, Subs) */}
         <form className="quick-event-form" onSubmit={quickAddEvent}>
           <h3>{t.addEvent}</h3>
           <div className="form-grid">
@@ -1301,8 +1611,12 @@ export function AdminLiveConsole({
               <input
                 type="number"
                 min={0}
-                max={150}
-                placeholder={String(match.liveMinute ?? '')}
+                max={240}
+                placeholder={String(
+                  timing.periodState === 'first_half' || timing.periodState === 'second_half'
+                    ? Math.max(1, clock.currentMinute + 1)
+                    : match.liveMinute ?? ''
+                )}
                 value={evMinute}
                 onChange={e => setEvMinute(e.target.value)}
               />

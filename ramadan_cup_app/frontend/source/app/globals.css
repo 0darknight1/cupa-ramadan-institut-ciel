@@ -401,6 +401,34 @@ input::placeholder,textarea::placeholder{color:var(--muted)}
 .bracket-bye-team strong{flex:1;min-width:0;overflow-wrap:anywhere}
 .bracket-scroll{-webkit-overflow-scrolling:touch}
 
+/* Match Duration, Official Stopwatch & Independent Added Time */
+.clock-duration-panel{padding:16px 18px;border:1px solid var(--line);border-radius:10px;background:var(--surface-soft);margin-bottom:16px}
+.clock-section-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px}
+.clock-section-head h3{display:flex;align-items:center;gap:8px;margin:0;padding:0;border:0;font-size:17px}
+.compact-chips{margin:0!important}
+.compact-chips .chip-btn{min-height:34px;padding:6px 10px;font-size:11px}
+.stopwatch-readout{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap}
+.stopwatch-digits{font-family:var(--display);font-size:48px;font-weight:700;line-height:1;letter-spacing:1.5px;color:var(--ink);font-variant-numeric:tabular-nums}
+.stopwatch-digits.small{font-size:32px}
+.added-time-badge{display:inline-flex;align-items:center;padding:4px 9px;border-radius:6px;background:#e7283c18;border:1px solid #e7283c44;color:var(--red);font-family:var(--display);font-size:16px;font-weight:700;letter-spacing:.5px}
+.inline-added-pill{display:inline-flex;align-items:center;padding:1px 5px;border-radius:4px;background:#e7283c24;color:var(--red);font-weight:700;font-size:10px;margin-inline-start:3px}
+.clock-meta-caption{font-size:11px;color:var(--muted)}
+.added-time-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:16px 0 22px}
+.added-time-card{padding:14px 16px;border:1px solid var(--line);border-radius:10px;background:var(--surface-soft);display:flex;flex-direction:column;gap:10px}
+.added-time-card.is-active{border-color:var(--red)}
+.added-time-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--ink)}
+.added-time-chips{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.added-time-chips .chip-btn{min-height:36px;min-width:38px;padding:6px 8px;font-size:12px}
+.added-time-chips input{width:68px;min-height:36px;text-align:center;font-weight:700}
+.added-time-chips>.btn-navy{min-height:36px;padding:6px 12px;font-size:12px}
+.detail-clock-bar{display:flex;align-items:center;justify-content:center;gap:10px;margin:10px 0 4px}
+.card-duration{color:var(--muted);white-space:nowrap}
+
+@media(max-width:960px){
+  .added-time-grid{grid-template-columns:1fr}
+  .stopwatch-digits{font-size:40px}
+}
+
 @media(max-width:960px){
   .admin-stats-extended{grid-template-columns:repeat(2,minmax(0,1fr))}
   .bracket-preview-grid{grid-template-columns:repeat(2,minmax(0,1fr))}

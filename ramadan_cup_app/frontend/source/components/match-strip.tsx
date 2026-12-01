@@ -3,11 +3,14 @@ import { Radio, CalendarDays, ArrowRight } from 'lucide-react';
 import { useCup, Crest } from './cup-ui';
 import { isLiveScore } from '@/lib/events';
 import { latestMatchMinute, designText, phaseLabels } from '@/lib/design';
+import { computeMatchClock, periodStateLabel, useServerClock } from '@/lib/match-clock';
 import { timeLabel } from '@/lib/i18n';
 
 export default function MatchStrip() {
   const { cup, lang, t, openMatch } = useCup();
   const live = cup.matches.filter(isLiveScore);
+  const anyRunning = live.some(m => m.timing?.running);
+  const { nowMs, clockSkewMs } = useServerClock(cup.generatedAt, anyRunning);
   const next = [...cup.matches]
     .filter(m => m.status === 'scheduled' && m.home && m.away)
     .sort((a, b) => a.date.localeCompare(b.date))[0];
@@ -34,8 +37,18 @@ export default function MatchStrip() {
           {matches.map(m => {
             const home = cup.teams.find(x => x.id === m.home);
             const away = cup.teams.find(x => x.id === m.away);
+            const clock = computeMatchClock(m, nowMs, clockSkewMs);
             const minute = latestMatchMinute(m);
-            const phase = m.phase ? phaseLabels[lang][m.phase] : '';
+            const phase = m.timing
+              ? periodStateLabel(clock.periodState, lang)
+              : m.phase
+              ? phaseLabels[lang][m.phase]
+              : '';
+            const clockTxt = m.timing && (m.timing.running || m.timing.periodElapsedSec > 0 || m.timing.periodState !== 'scheduled')
+              ? `${clock.formatted}${clock.activeAddedMinutes > 0 ? ` (+${clock.activeAddedMinutes})` : ''}`
+              : minute !== null
+              ? `${minute}′`
+              : '';
             return (
               <button type="button" className="strip-match" key={m.id} onClick={() => openMatch(m)}>
                 <span>
@@ -47,10 +60,10 @@ export default function MatchStrip() {
                   <Crest team={away} size={19} />
                   <b>{away?.name}</b>
                 </span>
-                <small title={live.length ? designText[lang].lastMinute : undefined}>
+                <small title={live.length ? designText[lang].lastMinute : undefined} dir="ltr">
                   {live.length
-                    ? minute !== null
-                      ? `${phase ? phase + ' · ' : ''}${minute}′`
+                    ? clockTxt
+                      ? `${phase ? phase + ' · ' : ''}${clockTxt}`
                       : phase || t.liveScores
                     : timeLabel(m.date, lang, cup.presentation)}
                 </small>
