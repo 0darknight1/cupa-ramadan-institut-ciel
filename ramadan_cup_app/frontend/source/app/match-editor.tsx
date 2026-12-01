@@ -1,9 +1,10 @@
 'use client';
 import { useState } from 'react';
-import { Plus, Radio, Save, X, Clock3 } from 'lucide-react';
+import { Plus, Radio, Save, X, Clock3, Lock } from 'lucide-react';
 import { Modal, Notice, useCup } from '@/components/cup-ui';
 import type { Match, MatchEvent, MatchEventType, MatchPhase, MatchStatus } from '@/lib/types';
 import { countSideGoals, playerName } from '@/lib/tournament';
+import { normalizeTiming, validateMatchDuration } from '@/lib/match-clock';
 import { eventInputValue, eventMomentLabel, newMatchEvent } from '@/lib/events';
 import { phaseLabels } from '@/lib/design';
 
@@ -17,8 +18,33 @@ type Props = {
 
 export default function MatchEditor({ match, busy, onClose, onSave, error }: Props) {
   const { cup, lang, t } = useCup();
-  const [d, setD] = useState<Match>({ phase: '', liveMinute: null, bye: false, ...match });
+  const initTiming = normalizeTiming(match);
+  const [d, setD] = useState<Match>({ phase: '', liveMinute: null, bye: false, timing: initTiming, ...match });
   const [ack, setAck] = useState(false);
+  const [regInput, setRegInput] = useState(String(initTiming.regulationMinutes));
+  const [h1Input, setH1Input] = useState(String(initTiming.firstHalfMinutes));
+  const [h2Input, setH2Input] = useState(String(initTiming.secondHalfMinutes));
+
+  const durationLocked = initTiming.periodState !== 'scheduled' || match.status === 'live' || match.status === 'finished';
+  const durCheck = validateMatchDuration(regInput, h1Input, h2Input, lang);
+
+  function applyDurationToDraft(regRaw: string, p1Raw: string, p2Raw: string) {
+    setRegInput(regRaw);
+    setH1Input(p1Raw);
+    setH2Input(p2Raw);
+    const chk = validateMatchDuration(regRaw, p1Raw, p2Raw, lang);
+    if (chk.valid) {
+      setD(prev => ({
+        ...prev,
+        timing: {
+          ...normalizeTiming(prev),
+          regulationMinutes: chk.regulationMinutes,
+          firstHalfMinutes: chk.firstHalfMinutes,
+          secondHalfMinutes: chk.secondHalfMinutes,
+        },
+      }));
+    }
+  }
 
   const homeTeam = cup.teams.find(team => team.id === d.home);
   const awayTeam = cup.teams.find(team => team.id === d.away);
@@ -68,7 +94,19 @@ export default function MatchEditor({ match, busy, onClose, onSave, error }: Pro
       <form
         onSubmit={event => {
           event.preventDefault();
-          onSave(d, ack);
+          if (!durationLocked && !durCheck.valid) return;
+          const finalMatch: Match = !durationLocked && durCheck.valid
+            ? {
+                ...d,
+                timing: {
+                  ...normalizeTiming(d),
+                  regulationMinutes: durCheck.regulationMinutes,
+                  firstHalfMinutes: durCheck.firstHalfMinutes,
+                  secondHalfMinutes: durCheck.secondHalfMinutes,
+                },
+              }
+            : d;
+          onSave(finalMatch, ack);
         }}
       >
         <div className="form-grid">
@@ -201,6 +239,97 @@ export default function MatchEditor({ match, busy, onClose, onSave, error }: Pro
           </label>
         </div>
 
+        <div className="clock-duration-panel" style={{ marginTop: 14 }}>
+          <div className="clock-section-head">
+            <h3>
+              <Clock3 size={16} />{' '}
+              {lang === 'ar'
+                ? 'مدة المباراة القانونية (قبل الانطلاق)'
+                : lang === 'en'
+                ? 'Regulation match duration (before kickoff)'
+                : 'Durée réglementaire du match (avant le début)'}
+            </h3>
+            {durationLocked ? (
+              <span className="tag gold">
+                <Lock size={12} /> {initTiming.regulationMinutes} min ({initTiming.firstHalfMinutes} + {initTiming.secondHalfMinutes})
+              </span>
+            ) : (
+              <div className="preset-chips compact-chips">
+                {([
+                  [40, 20, 20],
+                  [60, 30, 30],
+                  [90, 45, 45],
+                ] as Array<[number, number, number]>).map(([tot, p1, p2]) => (
+                  <button
+                    key={tot}
+                    type="button"
+                    className={`btn btn-ghost chip-btn ${regInput === String(tot) && h1Input === String(p1) && h2Input === String(p2) ? 'active' : ''}`}
+                    onClick={() => applyDurationToDraft(String(tot), String(p1), String(p2))}
+                  >
+                    {tot} min ({p1}+{p2})
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          {!durationLocked && (
+            <>
+              <div className="form-grid">
+                <label className="field">
+                  <span>
+                    {lang === 'ar' ? 'المدة الإجمالية (دقائق)' : lang === 'en' ? 'Total duration (min)' : 'Durée totale (min)'}
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={regInput}
+                    onChange={e => {
+                      const raw = e.target.value;
+                      const trimmed = raw.trim();
+                      if (/^\d+$/.test(trimmed)) {
+                        const tot = Number(trimmed);
+                        if (tot >= 2 && tot <= 360) {
+                          const p1 = Math.floor(tot / 2);
+                          applyDurationToDraft(raw, String(p1), String(tot - p1));
+                          return;
+                        }
+                      }
+                      applyDurationToDraft(raw, h1Input, h2Input);
+                    }}
+                  />
+                </label>
+                <label className="field">
+                  <span>
+                    {lang === 'ar' ? 'الشوط الأول (دقائق)' : lang === 'en' ? 'First half (min)' : '1re mi-temps (min)'}
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={h1Input}
+                    onChange={e => applyDurationToDraft(regInput, e.target.value, h2Input)}
+                  />
+                </label>
+                <label className="field">
+                  <span>
+                    {lang === 'ar' ? 'الشوط الثاني (دقائق)' : lang === 'en' ? 'Second half (min)' : '2e mi-temps (min)'}
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={h2Input}
+                    onChange={e => applyDurationToDraft(regInput, h1Input, e.target.value)}
+                  />
+                </label>
+              </div>
+              {!durCheck.valid && (
+                <p className="field-error-msg" role="alert">
+                  {durCheck.error}
+                </p>
+              )}
+            </>
+          )}
+        </div>
+
         <div className="form-grid">
           <label className="field">
             <span>{t.phase}</span>
@@ -217,7 +346,7 @@ export default function MatchEditor({ match, busy, onClose, onSave, error }: Pro
             <input
               type="number"
               min={0}
-              max={150}
+              max={240}
               placeholder="—"
               value={d.liveMinute ?? ''}
               onChange={e => set('liveMinute', e.target.value === '' ? null : Number(e.target.value))}
