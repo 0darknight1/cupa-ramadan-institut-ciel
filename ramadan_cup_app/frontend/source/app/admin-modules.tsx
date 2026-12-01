@@ -168,21 +168,124 @@ export function AdminEditions({ busy, mutate }: { busy: boolean; mutate: MutateF
   );
 }
 
-/** 2. TOURNAMENTS: EMPTY BRACKET GENERATOR (2..128) + BULK SEQUENTIAL DRAW ENTRY + EXPORT */
+/** 2. TOURNAMENTS: SMART KNOCKOUT GENERATOR (2..128) + DYNAMIC N-SLOT & BULK SEQUENTIAL DRAW ENTRY + EXPORT */
+function bracketMath(count: number) {
+  const n = Math.max(2, Math.min(128, Math.floor(count) || 2));
+  let size = 2;
+  while (size < n) size *= 2;
+  const rounds = Math.round(Math.log2(size));
+  const byes = size - n;
+  const prelimMatches = byes > 0 ? n - size / 2 : size / 2;
+  const realMatches = n - 1;
+  return { n, size, rounds, byes, prelimMatches, realMatches };
+}
+
 export function AdminTournaments({ busy, mutate }: { busy: boolean; mutate: MutateFn }) {
   const { cup, lang, t } = useCup();
   const presets = [2, 4, 8, 16, 32, 64, 128];
-  const [participants, setParticipants] = useState<number>(8);
+  const [participants, setParticipants] = useState<number>(Math.max(2, Math.min(128, cup.teams.length || 8)));
+  const [participantsInput, setParticipantsInput] = useState<string>(String(Math.max(2, Math.min(128, cup.teams.length || 8))));
   const [venue, setVenue] = useState('Terrain CIEL');
   const [startDate, setStartDate] = useState(() => new Date(Date.now() + 86400000).toISOString().slice(0, 16));
+  const [autoCreateTeams, setAutoCreateTeams] = useState(false);
   const [ackGen, setAckGen] = useState(false);
 
-  // Bulk sequential team entry matching offline draw order
-  const [drawText, setDrawText] = useState('');
+  // Dynamic N-slot draw selector + synced bulk text entry
+  const [entryMode, setEntryMode] = useState<'slots' | 'text'>('slots');
+  const [slotNames, setSlotNames] = useState<string[]>(() => Array.from({ length: Math.max(2, Math.min(128, cup.teams.length || 8)) }, () => ''));
   const [ackDraw, setAckDraw] = useState(false);
 
+  const stats = bracketMath(participants);
+
+  function applyParticipantCount(nextCount: number) {
+    const clamped = Math.max(2, Math.min(128, Math.floor(nextCount) || 2));
+    setParticipants(clamped);
+    setParticipantsInput(String(clamped));
+    setSlotNames(prev => {
+      if (prev.length === clamped) return prev;
+      if (prev.length < clamped) return [...prev, ...Array.from({ length: clamped - prev.length }, () => '')];
+      return prev.slice(0, clamped);
+    });
+  }
+
+  function onParticipantsInputChange(rawVal: string) {
+    const cleaned = rawVal.replace(/[^\d]/g, '').slice(0, 3);
+    setParticipantsInput(cleaned);
+    if (cleaned !== '') {
+      const parsed = Number(cleaned);
+      if (parsed >= 2 && parsed <= 128) {
+        setParticipants(parsed);
+        setSlotNames(prev => {
+          if (prev.length === parsed) return prev;
+          if (prev.length < parsed) return [...prev, ...Array.from({ length: parsed - prev.length }, () => '')];
+          return prev.slice(0, parsed);
+        });
+      }
+    }
+  }
+
+  function onParticipantsBlur() {
+    const parsed = Number(participantsInput);
+    applyParticipantCount(Number.isFinite(parsed) && parsed >= 2 ? parsed : 2);
+  }
+
+  const filledCount = slotNames.filter(s => s.trim().length > 0).length;
+  const drawText = slotNames.join('\n');
+
+  function setDrawFromText(rawText: string) {
+    const lines = rawText.split(/\r?\n/);
+    const targetLen = Math.max(participants, Math.min(128, lines.length));
+    if (targetLen !== participants && lines.filter(l => l.trim()).length > participants) {
+      const clamped = Math.max(2, Math.min(128, lines.filter(l => l.trim()).length));
+      setParticipants(clamped);
+      setParticipantsInput(String(clamped));
+      setSlotNames(Array.from({ length: clamped }, (_, i) => lines[i] ?? ''));
+      return;
+    }
+    setSlotNames(Array.from({ length: participants }, (_, i) => lines[i] ?? ''));
+  }
+
   function fillFromExistingTeams() {
-    setDrawText(cup.teams.map(tm => tm.name).join('\n'));
+    const names = cup.teams.map(tm => tm.name);
+    setSlotNames(Array.from({ length: participants }, (_, i) => names[i] ?? ''));
+  }
+
+  function autoCompleteSlots() {
+    const prefix = lang === 'ar' ? 'فريق' : lang === 'en' ? 'Team' : 'Équipe';
+    const used = new Set(slotNames.map(s => s.trim().toLocaleLowerCase()).filter(Boolean));
+    const existingUnused = cup.teams
+      .map(tm => tm.name)
+      .filter(name => !used.has(name.trim().toLocaleLowerCase()));
+    let exIdx = 0;
+    let seq = 1;
+    setSlotNames(prev =>
+      Array.from({ length: participants }, (_, i) => {
+        const current = (prev[i] ?? '').trim();
+        if (current) return prev[i];
+        if (exIdx < existingUnused.length) {
+          const picked = existingUnused[exIdx++];
+          used.add(picked.trim().toLocaleLowerCase());
+          return picked;
+        }
+        while (used.has(`${prefix} ${seq}`.toLocaleLowerCase())) seq++;
+        const generated = `${prefix} ${seq++}`;
+        used.add(generated.toLocaleLowerCase());
+        return generated;
+      })
+    );
+  }
+
+  function shuffleSlots() {
+    const filled = slotNames.map(s => s.trim()).filter(Boolean);
+    for (let i = filled.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [filled[i], filled[j]] = [filled[j], filled[i]];
+    }
+    setSlotNames(Array.from({ length: participants }, (_, i) => filled[i] ?? ''));
+  }
+
+  function clearSlots() {
+    setSlotNames(Array.from({ length: participants }, () => ''));
   }
 
   function exportJson() {
@@ -197,12 +300,15 @@ export function AdminTournaments({ busy, mutate }: { busy: boolean; mutate: Muta
 
   async function generateEmpty(e: FormEvent) {
     e.preventDefault();
+    const validN = Math.max(2, Math.min(128, Number(participantsInput) || participants));
+    applyParticipantCount(validN);
     const ok = await mutate({
       action: 'generateBracket',
-      participants,
+      participants: validN,
       venue,
       startDate: new Date(startDate + 'Z').toISOString(),
       orderedTeamIds: [],
+      autoCreateTeams,
       acknowledgeReset: cup.matches.length === 0 ? true : ackGen,
     });
     if (ok) setAckGen(false);
@@ -210,10 +316,7 @@ export function AdminTournaments({ busy, mutate }: { busy: boolean; mutate: Muta
 
   async function applySequentialDraw(e: FormEvent) {
     e.preventDefault();
-    const lines = drawText
-      .split(/\r?\n/)
-      .map(l => l.trim())
-      .filter(Boolean);
+    const lines = slotNames.map(l => l.trim()).filter(Boolean);
     if (lines.length < 2) return;
     const entries = lines.map(name => ({ teamName: name }));
     const ok = await mutate({
@@ -223,6 +326,17 @@ export function AdminTournaments({ busy, mutate }: { busy: boolean; mutate: Muta
       acknowledgeReset: cup.matches.every(m => !m.validated || m.bye) ? true : ackDraw,
     });
     if (ok) setAckDraw(false);
+  }
+
+  function slotRoleLabel(index: number): string {
+    if (stats.byes > 0 && index < stats.byes) {
+      return lang === 'ar' ? 'إعفاء (تأهل مباشر)' : lang === 'en' ? 'Auto BYE' : 'Exempté (BYE)';
+    }
+    const pairIdx = Math.floor((index - stats.byes) / 2) + 1;
+    const isHome = (index - stats.byes) % 2 === 0;
+    if (lang === 'ar') return `مباراة ${pairIdx} (${isHome ? 'أ' : 'ب'})`;
+    if (lang === 'en') return `Match ${pairIdx} (${isHome ? 'H' : 'A'})`;
+    return `Match ${pairIdx} (${isHome ? 'Dom.' : 'Ext.'})`;
   }
 
   return (
@@ -245,10 +359,10 @@ export function AdminTournaments({ busy, mutate }: { busy: boolean; mutate: Muta
         <form onSubmit={generateEmpty}>
           <h3>
             {lang === 'ar'
-              ? 'إنشاء جدول خروج المغلوب (2 إلى 128 فريقاً)'
+              ? 'إنشاء جدول خروج المغلوب (من 2 إلى 128 فريقاً)'
               : lang === 'en'
-              ? 'Generate empty knockout bracket (2 to 128 teams)'
-              : 'Générer un tableau à élimination directe vide (2 à 128 équipes)'}
+              ? 'Generate knockout bracket (any number from 2 to 128 teams)'
+              : 'Générer un tableau à élimination directe (n’importe quel nombre de 2 à 128 équipes)'}
           </h3>
           <div className="preset-chips">
             {presets.map(n => (
@@ -256,7 +370,7 @@ export function AdminTournaments({ busy, mutate }: { busy: boolean; mutate: Muta
                 type="button"
                 key={n}
                 className={`btn btn-ghost chip-btn ${participants === n ? 'active' : ''}`}
-                onClick={() => setParticipants(n)}
+                onClick={() => applyParticipantCount(n)}
               >
                 {n} {t.participants}
               </button>
@@ -266,19 +380,41 @@ export function AdminTournaments({ busy, mutate }: { busy: boolean; mutate: Muta
             <label className="field">
               <span>
                 {lang === 'ar'
-                  ? 'عدد الفرق (يُضاف الإعفاء تلقائياً للأعداد غير الزوجية)'
+                  ? 'عدد الفرق الدقيق (مثلاً 38، 24، 12…)'
                   : lang === 'en'
-                  ? 'Participant count (automatic byes for non-powers of 2)'
-                  : 'Nombre exact d’équipes (exemptions automatiques si hors puissance de 2)'}
+                  ? 'Exact number of teams (e.g. 38, 24, 12…)'
+                  : 'Nombre exact d’équipes (ex. 38, 24, 12…)'}
               </span>
-              <input
-                type="number"
-                min={2}
-                max={128}
-                required
-                value={participants}
-                onChange={e => setParticipants(Math.max(2, Math.min(128, Number(e.target.value) || 2)))}
-              />
+              <div className="stepper-input">
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  aria-label="-1"
+                  onClick={() => applyParticipantCount(participants - 1)}
+                  disabled={participants <= 2}
+                >
+                  −
+                </button>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  required
+                  value={participantsInput}
+                  onChange={e => onParticipantsInputChange(e.target.value)}
+                  onBlur={onParticipantsBlur}
+                  placeholder="38"
+                />
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  aria-label="+1"
+                  onClick={() => applyParticipantCount(participants + 1)}
+                  disabled={participants >= 128}
+                >
+                  +
+                </button>
+              </div>
             </label>
             <label className="field">
               <span>{t.dateTime} (UTC)</span>
@@ -294,6 +430,56 @@ export function AdminTournaments({ busy, mutate }: { busy: boolean; mutate: Muta
               <input required maxLength={100} value={venue} onChange={e => setVenue(e.target.value)} />
             </label>
           </div>
+
+          <div className="bracket-preview-box" role="status" aria-live="polite">
+            <div className="bracket-preview-grid">
+              <div>
+                <strong>{stats.n}</strong>
+                <span>{t.participants}</span>
+              </div>
+              <div>
+                <strong>{stats.rounds}</strong>
+                <span>{lang === 'ar' ? 'الأدوار' : lang === 'en' ? 'Rounds' : 'Tours'}</span>
+              </div>
+              <div>
+                <strong>{stats.realMatches}</strong>
+                <span>{lang === 'ar' ? 'المباريات الفعلية' : lang === 'en' ? 'Real matches' : 'Matchs réels'}</span>
+              </div>
+              <div>
+                <strong>{stats.byes}</strong>
+                <span>{lang === 'ar' ? 'إعفاءات تلقائية (BYE)' : lang === 'en' ? 'Auto BYEs' : 'Exemptions (BYE)'}</span>
+              </div>
+            </div>
+            <p className="bracket-preview-note">
+              {stats.byes > 0
+                ? lang === 'ar'
+                  ? `لـ ${stats.n} فريقاً: ${stats.prelimMatches} مباراة تمهيدية (${stats.prelimMatches * 2} فريقاً) + ${stats.byes} فريقاً يتأهلون مباشرة إلى دور الـ ${stats.size / 2}.`
+                  : lang === 'en'
+                  ? `For ${stats.n} teams: ${stats.prelimMatches} preliminary matches (${stats.prelimMatches * 2} teams) + ${stats.byes} teams receive automatic BYEs into the Round of ${stats.size / 2}.`
+                  : `Pour ${stats.n} équipes : ${stats.prelimMatches} matchs préliminaires (${stats.prelimMatches * 2} équipes) + ${stats.byes} exemptions automatiques (BYE) directement en tableau de ${stats.size / 2}.`
+                : lang === 'ar'
+                ? `جدول متوازن بالكامل لـ ${stats.n} فريقاً (${stats.prelimMatches} مباراة في الدور الأول دون إعفاءات).`
+                : lang === 'en'
+                ? `Balanced power-of-2 bracket for ${stats.n} teams (${stats.prelimMatches} first-round matches, 0 BYEs).`
+                : `Tableau parfaitement équilibré pour ${stats.n} équipes (${stats.prelimMatches} matchs au 1er tour, aucune exemption).`}
+            </p>
+          </div>
+
+          <label className="checkbox-field">
+            <input
+              type="checkbox"
+              checked={autoCreateTeams}
+              onChange={e => setAutoCreateTeams(e.target.checked)}
+            />
+            <span>
+              {lang === 'ar'
+                ? `إنشاء وتوزيع ${stats.n} فريقاً تلقائياً الآن (استخدام الفرق الموجودة + إكمال الباقي حتى ${stats.n})`
+                : lang === 'en'
+                ? `Also auto-generate & place all ${stats.n} teams now (reuses existing teams + creates missing slots up to ${stats.n})`
+                : `Générer et placer automatiquement les ${stats.n} équipes maintenant (réutilise les équipes existantes + crée les manquantes jusqu’à ${stats.n})`}
+            </span>
+          </label>
+
           {cup.matches.length > 0 && (
             <label className="checkbox-field">
               <input type="checkbox" checked={ackGen} onChange={e => setAckGen(e.target.checked)} />
@@ -301,14 +487,24 @@ export function AdminTournaments({ busy, mutate }: { busy: boolean; mutate: Muta
                 {lang === 'ar'
                   ? 'أؤكد استبدال جدول المباريات الحالي بالجدول الجديد'
                   : lang === 'en'
-                  ? 'I confirm replacing the current bracket matches with the newly generated empty bracket'
-                  : 'Je confirme le remplacement des rencontres actuelles par le nouveau tableau vide'}
+                  ? 'I confirm replacing the current bracket matches with the newly generated bracket'
+                  : 'Je confirme le remplacement des rencontres actuelles par le nouveau tableau'}
               </span>
             </label>
           )}
           <button className="btn btn-navy" disabled={busy || (cup.matches.length > 0 && !ackGen)}>
             <GitBranch size={15} />{' '}
-            {lang === 'ar' ? 'إنشاء جدول فارغ' : lang === 'en' ? 'Generate empty bracket' : 'Générer le tableau vide'}
+            {autoCreateTeams
+              ? lang === 'ar'
+                ? `إنشاء جدول + ${stats.n} فريقاً`
+                : lang === 'en'
+                ? `Generate bracket + ${stats.n} teams`
+                : `Générer le tableau + ${stats.n} équipes`
+              : lang === 'ar'
+              ? `إنشاء جدول فارغ (${stats.n} مكاناً)`
+              : lang === 'en'
+              ? `Generate empty bracket (${stats.n} slots)`
+              : `Générer le tableau vide (${stats.n} places)`}
           </button>
         </form>
       </section>
@@ -316,36 +512,104 @@ export function AdminTournaments({ busy, mutate }: { busy: boolean; mutate: Muta
       <section className="panel admin-form">
         <form onSubmit={applySequentialDraw}>
           <div className="admin-section-head">
-            <h2>
-              {lang === 'ar'
-                ? 'إدخال الفرق بالتسلسل حسب القرعة'
-                : lang === 'en'
-                ? 'Bulk sequential team entry (offline draw order)'
-                : 'Saisie séquentielle en masse (ordre du tirage au sort)'}
-            </h2>
+            <div>
+              <h2>
+                {lang === 'ar'
+                  ? `اختيار وترتيب ${stats.n} فريقاً حسب القرعة`
+                  : lang === 'en'
+                  ? `Team selection & draw order (${filledCount} / ${stats.n} teams)`
+                  : `Sélection & ordre du tirage (${filledCount} / ${stats.n} équipes)`}
+              </h2>
+            </div>
+            <div className="review-actions">
+              <button
+                type="button"
+                className={`btn btn-ghost chip-btn ${entryMode === 'slots' ? 'active' : ''}`}
+                onClick={() => setEntryMode('slots')}
+              >
+                {lang === 'ar' ? `شبكة (${stats.n})` : lang === 'en' ? `Slots (${stats.n})` : `Grille (${stats.n})`}
+              </button>
+              <button
+                type="button"
+                className={`btn btn-ghost chip-btn ${entryMode === 'text' ? 'active' : ''}`}
+                onClick={() => setEntryMode('text')}
+              >
+                {lang === 'ar' ? 'قائمة نصية' : lang === 'en' ? 'Bulk text' : 'Liste texte'}
+              </button>
+            </div>
+          </div>
+
+          <div className="draw-helper-bar">
             <button type="button" className="btn btn-ghost" onClick={fillFromExistingTeams}>
               <Users size={15} />{' '}
-              {lang === 'ar' ? 'تعبئة الفرق الحالية' : lang === 'en' ? 'Load current teams' : 'Charger les équipes existantes'}
+              {lang === 'ar' ? 'تعبئة الفرق الحالية' : lang === 'en' ? 'Load existing teams' : 'Charger existantes'}
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={autoCompleteSlots}>
+              <Plus size={15} />{' '}
+              {lang === 'ar'
+                ? `إكمال حتى ${stats.n} فريقاً`
+                : lang === 'en'
+                ? `Auto-fill up to ${stats.n}`
+                : `Compléter jusqu’à ${stats.n}`}
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={shuffleSlots} disabled={filledCount < 2}>
+              {lang === 'ar' ? 'خلط عشوائي' : lang === 'en' ? 'Shuffle' : 'Mélanger'}
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={clearSlots} disabled={filledCount === 0}>
+              <X size={14} /> {lang === 'ar' ? 'مسح' : lang === 'en' ? 'Clear' : 'Vider'}
             </button>
           </div>
+
           <p className="form-help">
             {lang === 'ar'
-              ? 'أدخل اسماً واحداً لكل فريق في كل سطر حسب ترتيب القرعة (المباراة 1: السطر 1 ضد 2، المباراة 2: السطر 3 ضد 4...). تُنشأ الفرق الجديدة تلقائياً دون قوائم منسدلة.'
+              ? `تم إنشاء ${stats.n} خانة تلقائياً. اكتب اسم فريق موجود أو جديد في كل خانة، أو اضغط "إكمال حتى ${stats.n} فريقاً" لتوليدها فوراً.`
               : lang === 'en'
-              ? 'Enter one team name per line in exact offline draw order (Match 1: line 1 vs line 2, Match 2: line 3 vs line 4…). Existing teams are matched automatically; new team names are created automatically.'
-              : 'Saisissez un nom d’équipe par ligne dans l’ordre exact du tirage au sort (Match 1 : ligne 1 vs ligne 2, Match 2 : ligne 3 vs ligne 4…). Les équipes existantes sont reliées automatiquement et les nouvelles sont créées sans menu déroulant.'}
+              ? `${stats.n} team slots generated automatically. Pick an existing team or type any new name in each slot, or click “Auto-fill up to ${stats.n}” to populate instantly.`
+              : `${stats.n} emplacements générés automatiquement. Saisissez une équipe existante ou un nouveau nom dans chaque case, ou cliquez sur « Compléter jusqu’à ${stats.n} » pour tout remplir en un clic.`}
           </p>
-          <label className="field">
-            <span>
-              {t.teams} ({drawText.split(/\r?\n/).filter(l => l.trim()).length})
-            </span>
-            <textarea
-              rows={10}
-              placeholder={'Atlas FC\nLes Phénix\nTingis Lions\nÉtoile CIEL\n...'}
-              value={drawText}
-              onChange={e => setDrawText(e.target.value)}
-            />
-          </label>
+
+          <datalist id="rc-existing-teams-list">
+            {cup.teams.map(tm => (
+              <option key={tm.id} value={tm.name} />
+            ))}
+          </datalist>
+
+          {entryMode === 'slots' ? (
+            <div className="draw-slots-grid">
+              {slotNames.map((val, idx) => (
+                <div className={`draw-slot-item ${stats.byes > 0 && idx < stats.byes ? 'is-bye' : ''}`} key={idx}>
+                  <div className="draw-slot-head">
+                    <strong>#{idx + 1}</strong>
+                    <span>{slotRoleLabel(idx)}</span>
+                  </div>
+                  <input
+                    type="text"
+                    list="rc-existing-teams-list"
+                    maxLength={70}
+                    placeholder={`${lang === 'ar' ? 'فريق' : lang === 'en' ? 'Team' : 'Équipe'} ${idx + 1}`}
+                    value={val}
+                    onChange={e => {
+                      const next = e.target.value;
+                      setSlotNames(prev => prev.map((v, i) => (i === idx ? next : v)));
+                    }}
+                  />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <label className="field">
+              <span>
+                {t.teams} ({filledCount} / {stats.n})
+              </span>
+              <textarea
+                rows={Math.min(18, Math.max(8, stats.n))}
+                placeholder={'Atlas FC\nLes Phénix\nTingis Lions\nÉtoile CIEL\n...'}
+                value={drawText}
+                onChange={e => setDrawFromText(e.target.value)}
+              />
+            </label>
+          )}
+
           {cup.matches.some(m => m.validated && !m.bye) && (
             <label className="checkbox-field">
               <input type="checkbox" checked={ackDraw} onChange={e => setAckDraw(e.target.checked)} />
@@ -356,12 +620,16 @@ export function AdminTournaments({ busy, mutate }: { busy: boolean; mutate: Muta
             className="btn btn-red"
             disabled={
               busy ||
-              drawText.split(/\r?\n/).filter(l => l.trim()).length < 2 ||
+              filledCount < 2 ||
               (cup.matches.some(m => m.validated && !m.bye) && !ackDraw)
             }
           >
             <Check size={15} />{' '}
-            {lang === 'ar' ? 'تطبيق ترتيب القرعة على الجدول' : lang === 'en' ? 'Apply draw order to bracket' : 'Appliquer le tirage au tableau'}
+            {lang === 'ar'
+              ? `تطبيق ${filledCount} فريقاً على الجدول`
+              : lang === 'en'
+              ? `Apply ${filledCount} teams to bracket`
+              : `Appliquer les ${filledCount} équipes au tableau`}
           </button>
         </form>
       </section>

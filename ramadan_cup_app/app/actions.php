@@ -269,6 +269,48 @@ function admin_mutate(): void
                         $ordered[] = $tid;
                     }
                 }
+                // Optional one-click generation of N teams (reusing existing teams + creating missing Équipe X placeholders)
+                if (($raw['autoCreateTeams'] ?? false) === true) {
+                    $palette = ['#334ba2', '#e86e4a', '#0f8c7b', '#b38635', '#35449b', '#a95675', '#3482a5', '#7463a3', '#1d6f5c', '#c94a38'];
+                    $seen = [];
+                    foreach ($ordered as $tid) {
+                        $seen[$tid] = true;
+                    }
+                    foreach ($c['teams'] as $existingTeam) {
+                        if (count($ordered) >= $participants) {
+                            break;
+                        }
+                        if (!isset($seen[$existingTeam['id']])) {
+                            $ordered[] = $existingTeam['id'];
+                            $seen[$existingTeam['id']] = true;
+                        }
+                    }
+                    $existingNames = [];
+                    foreach ($c['teams'] as $existingTeam) {
+                        $existingNames[normalized($existingTeam['name'])] = true;
+                    }
+                    $seq = 1;
+                    while (count($ordered) < $participants) {
+                        while (isset($existingNames[normalized('Équipe ' . $seq)])) {
+                            $seq++;
+                        }
+                        $teamName = 'Équipe ' . $seq;
+                        $existingNames[normalized($teamName)] = true;
+                        $short = 'E' . str_pad((string)$seq, 2, '0', STR_PAD_LEFT);
+                        $tid = uuid();
+                        $c['teams'][] = [
+                            'id' => $tid,
+                            'name' => $teamName,
+                            'short' => strlen($short) <= 5 ? $short : substr($short, 0, 5),
+                            'color' => $palette[count($c['teams']) % count($palette)],
+                            'players' => [
+                                ['id' => uuid(), 'firstName' => 'Capitaine', 'lastName' => $short, 'nickname' => '', 'number' => 1, 'role' => 'goalkeeper'],
+                            ],
+                        ];
+                        $ordered[] = $tid;
+                        $seq++;
+                    }
+                }
                 $generated = build_knockout_bracket($participants, $ordered, $startDate, $venue);
                 $c['rounds'] = $generated['rounds'];
                 $c['matches'] = $generated['matches'];

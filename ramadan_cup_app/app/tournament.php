@@ -514,10 +514,15 @@ function build_knockout_bracket(int $participants, array $orderedTeamIds, string
     }
 
     $roundsCount = (int)round(log($size, 2));
+    $byeCount = $size - $participants;
     $rounds = [];
     for ($r = 0; $r < $roundsCount; $r++) {
         $slots = (int)($size / (2 ** $r));
-        $rounds[] = round_labels_for_slots($slots);
+        if ($r === 0 && $byeCount > 0) {
+            $rounds[] = ['fr' => 'Tour préliminaire', 'en' => 'Preliminary round', 'ar' => 'الدور التمهيدي'];
+        } else {
+            $rounds[] = round_labels_for_slots($slots);
+        }
     }
 
     $baseTs = strtotime($startDateIso) ?: time();
@@ -539,19 +544,19 @@ function build_knockout_bracket(int $participants, array $orderedTeamIds, string
             $validated = false;
             $winnerId = null;
 
-            if ($r === 0 && count($orderedTeamIds) > 0) {
-                // Distribute BYEs evenly when participants < size (non-power-of-2)
-                $byeCount = $size - $participants;
+            if ($r === 0) {
+                // Always reserve exact BYE slots when participants is not a power of 2 (e.g. 38 -> 26 BYEs + 6 prelim matches)
                 if ($p < $byeCount) {
-                    $home = $orderedTeamIds[$p] ?? null;
-                    $away = null;
-                    if ($home !== null) {
-                        $bye = true;
-                        $status = 'finished';
-                        $validated = true;
-                        $winnerId = $home;
+                    $bye = true;
+                    if (count($orderedTeamIds) > 0) {
+                        $home = $orderedTeamIds[$p] ?? null;
+                        if ($home !== null) {
+                            $status = 'finished';
+                            $validated = true;
+                            $winnerId = $home;
+                        }
                     }
-                } else {
+                } elseif (count($orderedTeamIds) > 0) {
                     $pairIndex = $p - $byeCount;
                     $teamOffset = $byeCount + $pairIndex * 2;
                     $home = $orderedTeamIds[$teamOffset] ?? null;
