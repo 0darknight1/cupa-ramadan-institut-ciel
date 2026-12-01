@@ -268,8 +268,8 @@ function match_value(mixed $m): array
     $m['bye'] = boolean($m['bye']);
 
     $m['id'] = id_value($m['id']);
-    $m['round'] = int_value($m['round'], 0, 7);
-    $m['position'] = int_value($m['position'], 0, 128);
+    $m['round'] = int_value($m['round'], 0, 12);
+    $m['position'] = int_value($m['position'], 0, 256);
     foreach (['home', 'away', 'sourceHome', 'sourceAway', 'winnerId'] as $k) {
         if ($m[$k] !== null) {
             $m[$k] = id_value($m[$k]);
@@ -430,14 +430,31 @@ function descendants(array $c, string $id, array $visited = []): array
 
 function reset_following(array &$c, string $id): void
 {
+    $source = find_by_id($c['matches'], $id);
+    $sourceRound = $source ? (int)$source['round'] : 0;
     $affected = descendants($c, $id);
+    $affectedMap = array_fill_keys($affected, true);
+    // Also clear any subsequent odd-round matches & roundByes after sourceRound
+    if (!empty($c['roundByes']) && is_array($c['roundByes'])) {
+        foreach ($c['roundByes'] as $rKey => $byeTeam) {
+            if ((int)$rKey > $sourceRound) {
+                $c['roundByes'][$rKey] = null;
+                foreach ($c['matches'] as $m) {
+                    if ($m['round'] >= (int)$rKey) {
+                        $affectedMap[$m['id']] = true;
+                    }
+                }
+            }
+        }
+    }
+    $affected = array_keys($affectedMap);
     $c['bracketPublished'] = false;
     foreach ($c['matches'] as &$m) {
-        if (in_array($m['id'], $affected, true)) {
-            if ($m['sourceHome'] === $id || in_array($m['sourceHome'], $affected, true)) {
+        if (isset($affectedMap[$m['id']])) {
+            if ($m['sourceHome'] === $id || isset($affectedMap[$m['sourceHome'] ?? '']) || $m['sourceHome'] === null) {
                 $m['home'] = null;
             }
-            if ($m['sourceAway'] === $id || in_array($m['sourceAway'], $affected, true)) {
+            if ($m['sourceAway'] === $id || isset($affectedMap[$m['sourceAway'] ?? '']) || $m['sourceAway'] === null) {
                 $m['away'] = null;
             }
             $m['winnerId'] = null;
@@ -449,6 +466,7 @@ function reset_following(array &$c, string $id): void
             $m['events'] = [];
         }
     }
+    unset($m);
 }
 
 function confirm_winner(array &$c, string $id, string $winner, bool $review): void
@@ -485,7 +503,70 @@ function confirm_winner(array &$c, string $id, string $winner, bool $review): vo
     }
 }
 
-function round_labels_for_slots(int $slots): array
+function validate_even_participants(mixed $raw): int
+{
+    if ($raw === null || (is_string($raw) && trim($raw) === '')) {
+        throw new CupError('Veuillez saisir un nombre d’équipes.');
+    }
+    if (is_bool($raw)) {
+        throw new CupError('Le nombre d’équipes doit être un nombre entier.');
+    }
+    if (is_float($raw)) {
+        throw new CupError('Le nombre d’équipes doit être un nombre entier.');
+    }
+    if (is_string($raw)) {
+        $trimmed = trim($raw);
+        if (str_contains($trimmed, '.') || str_contains($trimmed, ',')) {
+            throw new CupError('Le nombre d’équipes doit être un nombre entier.');
+        }
+        if (!preg_match('/^-?\d+$/D', $trimmed)) {
+            throw new CupError('Le nombre d’équipes doit être un nombre entier.');
+        }
+        $n = (int)$trimmed;
+    } elseif (is_int($raw)) {
+        $n = $raw;
+    } else {
+        throw new CupError('Le nombre d’équipes doit être un nombre entier.');
+    }
+
+    if ($n <= 0) {
+        throw new CupError('Le nombre d’équipes doit être un entier positif supérieur ou égal à 2.');
+    }
+    if ($n < 2) {
+        throw new CupError('Le nombre d’équipes doit être supérieur ou égal à 2.');
+    }
+    if ($n % 2 !== 0) {
+        throw new CupError('Le nombre d’équipes doit être pair pour que chaque équipe ait un adversaire au premier tour.');
+    }
+    if ($n > 256) {
+        throw new CupError('Le nombre maximal d’équipes supporté est 256.');
+    }
+    return $n;
+}
+
+function tournament_has_started(array $c): bool
+{
+    foreach ($c['matches'] ?? [] as $m) {
+        if (
+            in_array($m['status'] ?? 'scheduled', ['live', 'finished'], true)
+            || !empty($m['validated'])
+            || !empty($m['winnerId'])
+            || ($m['homeScore'] ?? null) !== null
+            || ($m['awayScore'] ?? null) !== null
+            || !empty($m['events'])
+        ) {
+            return true;
+        }
+    }
+    foreach ($c['roundByes'] ?? [] as $byeTeamId) {
+        if (is_string($byeTeamId) && $byeTeamId !== '') {
+            return true;
+        }
+    }
+    return false;
+}
+
+function round_labels_for_count(int $roundIndex, int $teamsInRound): array
 {
     $map = [
         128 => ['fr' => '64es de finale', 'en' => 'Round of 128', 'ar' => 'دور الـ 128'],
@@ -494,34 +575,76 @@ function round_labels_for_slots(int $slots): array
         16 => ['fr' => 'Huitièmes de finale', 'en' => 'Round of 16', 'ar' => 'ثمن النهائي'],
         8 => ['fr' => 'Quarts de finale', 'en' => 'Quarter-finals', 'ar' => 'ربع النهائي'],
         4 => ['fr' => 'Demi-finales', 'en' => 'Semi-finals', 'ar' => 'نصف النهائي'],
+        3 => ['fr' => 'Demi-finale (3 éq.)', 'en' => 'Semi-final (3 teams)', 'ar' => 'نصف النهائي (3 فرق)'],
         2 => ['fr' => 'Finale', 'en' => 'Final', 'ar' => 'النهائي'],
     ];
-    return $map[$slots] ?? ['fr' => 'Tour préliminaire', 'en' => 'Preliminary round', 'ar' => 'الدور التمهيدي'];
+    if (isset($map[$teamsInRound])) {
+        return $map[$teamsInRound];
+    }
+    $num = $roundIndex + 1;
+    return [
+        'fr' => 'Tour ' . $num . ' (' . $teamsInRound . ' éq.)',
+        'en' => 'Round ' . $num . ' (' . $teamsInRound . ' teams)',
+        'ar' => 'الدور ' . $num . ' (' . $teamsInRound . ' فريقاً)',
+    ];
+}
+
+function round_plan_for_even(int $participants): array
+{
+    $n = validate_even_participants($participants);
+    $plan = [];
+    $k = $n;
+    $r = 0;
+    while ($k > 1) {
+        $matchCount = intdiv($k, 2);
+        $hasBye = ($k % 2 === 1);
+        $plan[] = [
+            'round' => $r,
+            'teams' => $k,
+            'matches' => $matchCount,
+            'hasBye' => $hasBye,
+            'label' => round_labels_for_count($r, $k),
+        ];
+        $k = $matchCount + ($hasBye ? 1 : 0);
+        $r++;
+    }
+    return $plan;
 }
 
 /**
- * Generate a complete knockout bracket for 2..128 participants (powers of 2 or arbitrary counts via BYEs).
+ * Generate an exact knockout bracket for ANY even number of participants N >= 2 (up to 256).
+ * - Round 0 has exactly N/2 matches pairing the N starting slots two-by-two (no fake teams, no padding to 32/64).
+ * - Subsequent odd rounds have floor(K/2) matches + 1 admin-confirmed round BYE (roundByes[r]).
+ * - Total real matches played across the entire tournament is always exactly N - 1.
  */
-function build_knockout_bracket(int $participants, array $orderedTeamIds, string $startDateIso, string $venue): array
+function build_knockout_bracket(mixed $participantsRaw, array $slotTeamIds, string $startDateIso, string $venue): array
 {
-    if ($participants < 2 || $participants > 128) {
-        throw new CupError('Le nombre d’équipes doit être compris entre 2 et 128.');
-    }
+    $participants = validate_even_participants($participantsRaw);
+    $plan = round_plan_for_even($participants);
 
-    $size = 2;
-    while ($size < $participants) {
-        $size *= 2;
-    }
-
-    $roundsCount = (int)round(log($size, 2));
-    $byeCount = $size - $participants;
-    $rounds = [];
-    for ($r = 0; $r < $roundsCount; $r++) {
-        $slots = (int)($size / (2 ** $r));
-        if ($r === 0 && $byeCount > 0) {
-            $rounds[] = ['fr' => 'Tour préliminaire', 'en' => 'Preliminary round', 'ar' => 'الدور التمهيدي'];
+    // Normalize starting slots to exact length N (null = empty slot, never a fake team or BYE)
+    $slots = [];
+    $seen = [];
+    for ($i = 0; $i < $participants; $i++) {
+        $tid = $slotTeamIds[$i] ?? null;
+        if ($tid !== null && $tid !== '') {
+            $tid = id_value($tid);
+            if (isset($seen[$tid])) {
+                throw new CupError('Une équipe ne peut pas être affectée deux fois dans le tableau.');
+            }
+            $seen[$tid] = true;
+            $slots[] = $tid;
         } else {
-            $rounds[] = round_labels_for_slots($slots);
+            $slots[] = null;
+        }
+    }
+
+    $rounds = [];
+    $roundByes = [];
+    foreach ($plan as $rp) {
+        $rounds[] = $rp['label'];
+        if ($rp['hasBye']) {
+            $roundByes[(string)$rp['round']] = null;
         }
     }
 
@@ -529,40 +652,43 @@ function build_knockout_bracket(int $participants, array $orderedTeamIds, string
     $matches = [];
     $idsByRound = [];
 
-    for ($r = 0; $r < $roundsCount; $r++) {
-        $matchCount = (int)($size / (2 ** ($r + 1)));
+    foreach ($plan as $rp) {
+        $r = $rp['round'];
+        $matchCount = $rp['matches'];
+        $hasBye = $rp['hasBye'];
+        $prevHasBye = $r > 0 ? $plan[$r - 1]['hasBye'] : false;
         $idsByRound[$r] = [];
+
         for ($p = 0; $p < $matchCount; $p++) {
             $id = 'r' . ($r + 1) . 'm' . ($p + 1);
             $idsByRound[$r][$p] = $id;
-            $sourceHome = $r > 0 ? $idsByRound[$r - 1][$p * 2] : null;
-            $sourceAway = $r > 0 ? $idsByRound[$r - 1][$p * 2 + 1] : null;
+
+            $sourceHome = null;
+            $sourceAway = null;
             $home = null;
             $away = null;
-            $bye = false;
-            $status = 'scheduled';
-            $validated = false;
-            $winnerId = null;
 
             if ($r === 0) {
-                // Always reserve exact BYE slots when participants is not a power of 2 (e.g. 38 -> 26 BYEs + 6 prelim matches)
-                if ($p < $byeCount) {
-                    $bye = true;
-                    if (count($orderedTeamIds) > 0) {
-                        $home = $orderedTeamIds[$p] ?? null;
-                        if ($home !== null) {
-                            $status = 'finished';
-                            $validated = true;
-                            $winnerId = $home;
-                        }
+                $home = $slots[$p * 2] ?? null;
+                $away = $slots[$p * 2 + 1] ?? null;
+            } elseif (!$hasBye) {
+                // Even subsequent round: deterministic wiring from previous round
+                if (!$prevHasBye) {
+                    $sourceHome = $idsByRound[$r - 1][$p * 2] ?? null;
+                    $sourceAway = $idsByRound[$r - 1][$p * 2 + 1] ?? null;
+                } else {
+                    // Previous round had a BYE: Match 0 home is reserved for previous round's confirmed BYE team
+                    if ($p === 0) {
+                        $sourceHome = null;
+                        $sourceAway = $idsByRound[$r - 1][0] ?? null;
+                    } else {
+                        $sourceHome = $idsByRound[$r - 1][$p * 2 - 1] ?? null;
+                        $sourceAway = $idsByRound[$r - 1][$p * 2] ?? null;
                     }
-                } elseif (count($orderedTeamIds) > 0) {
-                    $pairIndex = $p - $byeCount;
-                    $teamOffset = $byeCount + $pairIndex * 2;
-                    $home = $orderedTeamIds[$teamOffset] ?? null;
-                    $away = $orderedTeamIds[$teamOffset + 1] ?? null;
                 }
             }
+            // Note: When $hasBye is true (odd subsequent round), matches stay sourceHome=null, sourceAway=null
+            // until the administrator chooses & confirms the exempted team for round $r via confirm_round_bye().
 
             $matchTs = $baseTs + ($r * 2 * 86400) + ($p * 3600);
             $matches[] = [
@@ -575,39 +701,135 @@ function build_knockout_bracket(int $participants, array $orderedTeamIds, string
                 'sourceAway' => $sourceAway,
                 'date' => gmdate('Y-m-d\TH:i:s.000\Z', $matchTs),
                 'venue' => $venue,
-                'status' => $status,
+                'status' => 'scheduled',
                 'phase' => '',
                 'liveMinute' => null,
-                'bye' => $bye,
+                'bye' => false,
                 'homeScore' => null,
                 'awayScore' => null,
                 'homePenalties' => null,
                 'awayPenalties' => null,
                 'events' => [],
-                'validated' => $validated,
-                'winnerId' => $winnerId,
+                'validated' => false,
+                'winnerId' => null,
                 'livePublished' => false,
                 'liveUpdatedAt' => null,
             ];
         }
     }
 
-    // Propagate round-0 BYE winners directly into round 1 slots
-    $byId = [];
-    foreach ($matches as $m) {
-        $byId[$m['id']] = $m;
-    }
-    foreach ($matches as &$m) {
-        if ($m['sourceHome'] && !empty($byId[$m['sourceHome']]['winnerId'])) {
-            $m['home'] = $byId[$m['sourceHome']]['winnerId'];
-        }
-        if ($m['sourceAway'] && !empty($byId[$m['sourceAway']]['winnerId'])) {
-            $m['away'] = $byId[$m['sourceAway']]['winnerId'];
-        }
-    }
-    unset($m);
+    return [
+        'rounds' => $rounds,
+        'matches' => $matches,
+        'tournamentSize' => $participants,
+        'drawSlots' => $slots,
+        'roundByes' => $roundByes,
+    ];
+}
 
-    return ['rounds' => $rounds, 'matches' => $matches];
+function qualified_teams_for_round(array $c, int $round): array
+{
+    if ($round <= 0) {
+        return ['ready' => true, 'teams' => array_values(array_filter($c['drawSlots'] ?? [], fn ($id) => is_string($id) && $id !== ''))];
+    }
+    $prevRound = $round - 1;
+    $prevMatches = array_values(array_filter($c['matches'] ?? [], fn ($m) => (int)$m['round'] === $prevRound));
+    usort($prevMatches, fn ($a, $b) => $a['position'] <=> $b['position']);
+
+    $teams = [];
+    $ready = true;
+
+    $prevByeKey = (string)$prevRound;
+    if (array_key_exists($prevByeKey, $c['roundByes'] ?? [])) {
+        $prevByeTeam = $c['roundByes'][$prevByeKey];
+        if (is_string($prevByeTeam) && $prevByeTeam !== '') {
+            $teams[] = $prevByeTeam;
+        } else {
+            $ready = false;
+        }
+    }
+
+    foreach ($prevMatches as $m) {
+        if (!empty($m['validated']) && !empty($m['winnerId'])) {
+            $teams[] = $m['winnerId'];
+        } else {
+            $ready = false;
+        }
+    }
+
+    return ['ready' => $ready && count($prevMatches) > 0, 'teams' => array_values(array_unique($teams))];
+}
+
+/**
+ * Confirm the exempted (BYE) team for an odd subsequent round before that round starts.
+ * - Advances the exempted team directly without inventing any score, goal, card, or played match.
+ * - Pairs the remaining even number of qualified teams two-by-two for this round's matches.
+ */
+function confirm_round_bye(array &$c, int $round, string $teamId): void
+{
+    $roundKey = (string)$round;
+    if ($round < 1 || !array_key_exists($roundKey, $c['roundByes'] ?? [])) {
+        throw new CupError('Ce tour ne comporte pas d’exemption.');
+    }
+
+    // Ensure no match in this round or later has started
+    foreach ($c['matches'] as $m) {
+        if (
+            (int)$m['round'] >= $round
+            && (
+                in_array($m['status'], ['live', 'finished'], true)
+                || !empty($m['validated'])
+                || !empty($m['winnerId'])
+                || $m['homeScore'] !== null
+                || $m['awayScore'] !== null
+                || !empty($m['events'])
+            )
+        ) {
+            throw new CupError('Impossible de modifier l’exemption : ce tour a déjà commencé.');
+        }
+    }
+
+    $pool = qualified_teams_for_round($c, $round);
+    if (!$pool['ready']) {
+        throw new CupError('Confirmez d’abord tous les vainqueurs du tour précédent avant de choisir l’équipe exemptée.');
+    }
+    $qualified = $pool['teams'];
+    if (count($qualified) % 2 !== 1) {
+        throw new CupError('Ce tour comporte un nombre pair d’équipes et ne nécessite pas d’exemption.');
+    }
+    if (!in_array($teamId, $qualified, true)) {
+        throw new CupError('L’équipe choisie ne fait pas partie des équipes qualifiées pour ce tour.');
+    }
+
+    $c['roundByes'][$roundKey] = $teamId;
+    $remaining = array_values(array_filter($qualified, fn ($id) => $id !== $teamId));
+
+    // Pair the remaining even teams two-by-two into round $round's matches
+    $roundMatchIndices = [];
+    foreach ($c['matches'] as $i => $m) {
+        if ((int)$m['round'] === $round) {
+            $roundMatchIndices[$m['position']] = $i;
+        }
+    }
+    ksort($roundMatchIndices);
+    $pairIdx = 0;
+    foreach ($roundMatchIndices as $matchIdx) {
+        $c['matches'][$matchIdx]['home'] = $remaining[$pairIdx * 2] ?? null;
+        $c['matches'][$matchIdx]['away'] = $remaining[$pairIdx * 2 + 1] ?? null;
+        $pairIdx++;
+    }
+
+    // If the next round ($round + 1) is an even round (not in roundByes), advance the exempted team directly into its Match 0 home slot!
+    $nextRound = $round + 1;
+    if ($nextRound < count($c['rounds']) && !array_key_exists((string)$nextRound, $c['roundByes'])) {
+        foreach ($c['matches'] as &$nm) {
+            if ((int)$nm['round'] === $nextRound && (int)$nm['position'] === 0 && $nm['sourceHome'] === null) {
+                $nm['home'] = $teamId;
+                break;
+            }
+        }
+        unset($nm);
+    }
 }
 
 // Normalisation rétrocompatible de rc_state (v1.x -> v2.0 sans migration destructive).
@@ -652,6 +874,28 @@ function normalize_loaded_cup(array &$cup): void
         unset($player);
     }
     unset($team);
+
+    if (!isset($cup['matches']) || !is_array($cup['matches'])) {
+        $cup['matches'] = [];
+    }
+    // Additive v2.1 tournamentSize, drawSlots & roundByes hydration for existing rc_state rows
+    if (!isset($cup['tournamentSize']) || !is_int($cup['tournamentSize']) || $cup['tournamentSize'] < 2) {
+        $r0 = array_values(array_filter($cup['matches'], fn ($m) => (int)($m['round'] ?? 0) === 0));
+        $cup['tournamentSize'] = count($r0) > 0 ? count($r0) * 2 : 0;
+    }
+    if (!isset($cup['drawSlots']) || !is_array($cup['drawSlots'])) {
+        $r0 = array_values(array_filter($cup['matches'], fn ($m) => (int)($m['round'] ?? 0) === 0));
+        usort($r0, fn ($a, $b) => ($a['position'] ?? 0) <=> ($b['position'] ?? 0));
+        $slots = [];
+        foreach ($r0 as $m) {
+            $slots[] = $m['home'] ?? null;
+            $slots[] = $m['away'] ?? null;
+        }
+        $cup['drawSlots'] = $slots;
+    }
+    if (!isset($cup['roundByes']) || !is_array($cup['roundByes'])) {
+        $cup['roundByes'] = [];
+    }
 
     normalize_loaded_events($cup);
 }

@@ -142,7 +142,7 @@ function admin_mutate(): void
                 $c['settings']['history'] = history_value($raw['history'] ?? null);
                 break;
             case 'rounds':
-                $rounds = list_value($raw['rounds'] ?? null, 1, 8);
+                $rounds = list_value($raw['rounds'] ?? null, 1, 12);
                 $rounds = array_map('text3', $rounds);
                 foreach ($c['matches'] as $m) {
                     if ($m['round'] >= count($rounds)) {
@@ -182,7 +182,7 @@ function admin_mutate(): void
                 put_by_id($c['teams'], $team);
                 break;
             case 'bulkImportTeams':
-                $items = list_value($raw['teams'] ?? null, 1, 128);
+                $items = list_value($raw['teams'] ?? null, 1, 256);
                 $palette = ['#334ba2', '#e86e4a', '#0f8c7b', '#b38635', '#35449b', '#a95675', '#3482a5', '#7463a3', '#1d6f5c', '#c94a38'];
                 $existingNames = [];
                 foreach ($c['teams'] as $t) {
@@ -249,7 +249,10 @@ function admin_mutate(): void
                 }
                 break;
             case 'generateBracket':
-                $participants = int_value($raw['participants'] ?? null, 2, 128);
+                if (tournament_has_started($c)) {
+                    throw new CupError('Impossible de modifier le nombre d’équipes ou de régénérer le tableau : au moins un match a déjà commencé.');
+                }
+                $participants = validate_even_participants($raw['participants'] ?? null);
                 if (count($c['matches']) > 0 && ($raw['acknowledgeReset'] ?? false) !== true) {
                     throw new CupError('DOWNSTREAM_REVIEW_REQUIRED');
                 }
@@ -261,76 +264,39 @@ function admin_mutate(): void
                 if (isset($raw['orderedTeamIds']) && is_array($raw['orderedTeamIds'])) {
                     $seen = [];
                     foreach ($raw['orderedTeamIds'] as $tid) {
+                        if ($tid === null || $tid === '') {
+                            $ordered[] = null;
+                            continue;
+                        }
                         $tid = id_value($tid);
                         if (!find_by_id($c['teams'], $tid) || isset($seen[$tid])) {
-                            invalid();
+                            throw new CupError('Une équipe ne peut pas être affectée deux fois dans le tableau.');
                         }
                         $seen[$tid] = true;
                         $ordered[] = $tid;
                     }
                 }
-                // Optional one-click generation of N teams (reusing existing teams + creating missing Équipe X placeholders)
-                if (($raw['autoCreateTeams'] ?? false) === true) {
-                    $palette = ['#334ba2', '#e86e4a', '#0f8c7b', '#b38635', '#35449b', '#a95675', '#3482a5', '#7463a3', '#1d6f5c', '#c94a38'];
-                    $seen = [];
-                    foreach ($ordered as $tid) {
-                        $seen[$tid] = true;
-                    }
-                    foreach ($c['teams'] as $existingTeam) {
-                        if (count($ordered) >= $participants) {
-                            break;
-                        }
-                        if (!isset($seen[$existingTeam['id']])) {
-                            $ordered[] = $existingTeam['id'];
-                            $seen[$existingTeam['id']] = true;
-                        }
-                    }
-                    $existingNames = [];
-                    foreach ($c['teams'] as $existingTeam) {
-                        $existingNames[normalized($existingTeam['name'])] = true;
-                    }
-                    $seq = 1;
-                    while (count($ordered) < $participants) {
-                        while (isset($existingNames[normalized('Équipe ' . $seq)])) {
-                            $seq++;
-                        }
-                        $teamName = 'Équipe ' . $seq;
-                        $existingNames[normalized($teamName)] = true;
-                        $short = 'E' . str_pad((string)$seq, 2, '0', STR_PAD_LEFT);
-                        $tid = uuid();
-                        $c['teams'][] = [
-                            'id' => $tid,
-                            'name' => $teamName,
-                            'short' => strlen($short) <= 5 ? $short : substr($short, 0, 5),
-                            'color' => $palette[count($c['teams']) % count($palette)],
-                            'players' => [
-                                ['id' => uuid(), 'firstName' => 'Capitaine', 'lastName' => $short, 'nickname' => '', 'number' => 1, 'role' => 'goalkeeper'],
-                            ],
-                        ];
-                        $ordered[] = $tid;
-                        $seq++;
-                    }
-                }
+                // Generate EXACTLY N starting slots (never pad to 32/64, never create fake teams)
                 $generated = build_knockout_bracket($participants, $ordered, $startDate, $venue);
                 $c['rounds'] = $generated['rounds'];
                 $c['matches'] = $generated['matches'];
+                $c['tournamentSize'] = $generated['tournamentSize'];
+                $c['drawSlots'] = $generated['drawSlots'];
+                $c['roundByes'] = $generated['roundByes'];
                 $c['bracketPublished'] = true;
                 break;
             case 'assignBracketTeams':
-                // Bulk sequential draw assignment into round 0 (without per-slot dropdowns)
-                $entries = list_value($raw['entries'] ?? null, 1, 128);
-                $hasValidated = false;
-                foreach ($c['matches'] as $m) {
-                    if ($m['validated'] && empty($m['bye'])) {
-                        $hasValidated = true;
-                        break;
-                    }
+                // Assign teams into the N starting slots (empty slots preserved as null, never fake teams)
+                if (tournament_has_started($c)) {
+                    throw new CupError('Impossible de modifier les emplacements : au moins un match a déjà commencé.');
                 }
-                if ($hasValidated && ($raw['acknowledgeReset'] ?? false) !== true) {
-                    throw new CupError('DOWNSTREAM_REVIEW_REQUIRED');
+                $entries = list_value($raw['entries'] ?? null, 1, 256);
+                $targetCount = validate_even_participants($raw['participants'] ?? ($c['tournamentSize'] ?: count($entries)));
+                if (count($entries) > $targetCount) {
+                    throw new CupError('Le nombre d’entrées dépasse le nombre d’emplacements du tableau.');
                 }
                 $palette = ['#334ba2', '#e86e4a', '#0f8c7b', '#b38635', '#35449b', '#a95675', '#3482a5', '#7463a3'];
-                $orderedIds = [];
+                $slotIds = array_fill(0, $targetCount, null);
                 $usedIds = [];
                 foreach ($entries as $idx => $entry) {
                     if (!is_array($entry) || array_is_list($entry)) {
@@ -343,7 +309,7 @@ function admin_mutate(): void
                             throw new CupError('Équipe introuvable.');
                         }
                         $teamId = $tid;
-                    } elseif (!empty($entry['teamName'])) {
+                    } elseif (isset($entry['teamName']) && is_string($entry['teamName']) && trim($entry['teamName']) !== '') {
                         $tname = text_value($entry['teamName'], 2, 70);
                         $norm = normalized($tname);
                         foreach ($c['teams'] as $existing) {
@@ -367,25 +333,46 @@ function admin_mutate(): void
                     }
                     if ($teamId !== null) {
                         if (isset($usedIds[$teamId])) {
-                            throw new CupError('Une équipe ne peut apparaître qu’une fois dans le tirage.');
+                            throw new CupError('Une équipe ne peut pas être affectée deux fois dans le tableau.');
                         }
                         $usedIds[$teamId] = true;
-                        $orderedIds[] = $teamId;
+                        $slotIds[$idx] = $teamId;
                     }
                 }
-                if (count($orderedIds) < 2) {
-                    throw new CupError('Saisissez au moins 2 équipes pour remplir le tableau.');
+                // Preserve existing bracket & dates when tournamentSize matches; otherwise generate cleanly if acknowledged
+                $existingR0 = array_values(array_filter($c['matches'], fn ($m) => (int)$m['round'] === 0));
+                if ((int)($c['tournamentSize'] ?? 0) === $targetCount && count($existingR0) === intdiv($targetCount, 2)) {
+                    foreach ($c['matches'] as &$m) {
+                        if ((int)$m['round'] === 0) {
+                            $p = (int)$m['position'];
+                            $m['home'] = $slotIds[$p * 2] ?? null;
+                            $m['away'] = $slotIds[$p * 2 + 1] ?? null;
+                        }
+                    }
+                    unset($m);
+                    $c['drawSlots'] = $slotIds;
+                } else {
+                    if (count($c['matches']) > 0 && ($raw['acknowledgeReset'] ?? false) !== true) {
+                        throw new CupError('DOWNSTREAM_REVIEW_REQUIRED');
+                    }
+                    $firstDate = $c['matches'][0]['date'] ?? gmdate('Y-m-d\TH:i:s.000\Z', time() + 86400);
+                    $venue = $c['matches'][0]['venue'] ?? 'Terrain CIEL';
+                    $generated = build_knockout_bracket($targetCount, $slotIds, $firstDate, $venue);
+                    $c['rounds'] = $generated['rounds'];
+                    $c['matches'] = $generated['matches'];
+                    $c['tournamentSize'] = $generated['tournamentSize'];
+                    $c['drawSlots'] = $generated['drawSlots'];
+                    $c['roundByes'] = $generated['roundByes'];
                 }
-                $firstDate = $c['matches'][0]['date'] ?? gmdate('Y-m-d\TH:i:s.000\Z', time() + 86400);
-                $venue = $c['matches'][0]['venue'] ?? 'Terrain CIEL';
-                $targetCount = isset($raw['participants']) && is_int($raw['participants']) ? max($raw['participants'], count($orderedIds)) : count($orderedIds);
-                $generated = build_knockout_bracket($targetCount, $orderedIds, $firstDate, $venue);
-                $c['rounds'] = $generated['rounds'];
-                $c['matches'] = $generated['matches'];
                 $c['bracketPublished'] = true;
                 break;
+            case 'confirmRoundBye':
+                $round = int_value($raw['round'] ?? null, 1, 12);
+                $teamId = id_value($raw['teamId'] ?? null);
+                confirm_round_bye($c, $round, $teamId);
+                break;
             case 'scheduleBulk':
-                $updates = list_value($raw['matches'] ?? null, 1, 256);
+                $updates = list_value($raw['matches'] ?? null, 1, 512);
                 foreach ($updates as $u) {
                     if (!is_array($u) || array_is_list($u)) {
                         invalid();
@@ -420,7 +407,9 @@ function admin_mutate(): void
                 }
 
                 $m['liveUpdatedAt'] = $old['liveUpdatedAt'] ?? null;
-                if ($m['round'] >= count($c['rounds']) || $m['position'] >= 2 ** (count($c['rounds']) - $m['round'] - 1)) {
+                $sameRoundCount = count(array_filter($c['matches'], fn ($x) => (int)$x['round'] === (int)$m['round']));
+                $maxPos = max(2 ** max(0, count($c['rounds']) - $m['round'] - 1), $sameRoundCount + 1);
+                if ($m['round'] >= count($c['rounds']) || $m['position'] >= $maxPos) {
                     throw new CupError('Tour ou position introuvable.');
                 }
 
@@ -503,6 +492,10 @@ function admin_mutate(): void
                 }
 
                 put_by_id($c['matches'], $m);
+                if ((int)$m['round'] === 0 && is_array($c['drawSlots'] ?? null)) {
+                    $c['drawSlots'][$m['position'] * 2] = $m['home'];
+                    $c['drawSlots'][$m['position'] * 2 + 1] = $m['away'];
+                }
                 break;
             case 'winner':
                 confirm_winner($c, id_value($raw['id'] ?? null), id_value($raw['winnerId'] ?? null), ($raw['acknowledgeReset'] ?? false) === true);
@@ -564,6 +557,9 @@ function admin_mutate(): void
                 if ($startFresh) {
                     $c['teams'] = [];
                     $c['matches'] = [];
+                    $c['tournamentSize'] = 0;
+                    $c['drawSlots'] = [];
+                    $c['roundByes'] = [];
                     $c['awards'] = ['goalkeeper' => '', 'mvp' => '', 'team' => '', 'bestScorer' => ''];
                     $c['settings']['demo'] = false;
                 }

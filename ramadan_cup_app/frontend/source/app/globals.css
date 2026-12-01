@@ -374,14 +374,32 @@ input::placeholder,textarea::placeholder{color:var(--muted)}
 .bracket-preview-note{font-size:12px;color:var(--muted);line-height:1.6;margin:0}
 .draw-helper-bar{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 14px}
 .draw-helper-bar>.btn{min-height:36px;padding:7px 12px;font-size:12px}
-.draw-slots-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;max-height:460px;overflow-y:auto;padding:4px 2px 8px;margin-bottom:16px}
+.draw-slots-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;max-height:480px;overflow-y:auto;padding:4px 2px 8px;margin-bottom:16px}
 .draw-slot-item{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface-soft)}
-.draw-slot-item.is-bye{border-style:dashed}
+.draw-slot-item.is-empty-slot{border-style:dashed}
+.draw-slot-item.is-dup{border-color:var(--red);background:#e7283c10}
 .draw-slot-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px}
-.draw-slot-head strong{font-family:var(--display);font-size:15px;color:var(--ink)}
-.draw-slot-head span{color:var(--muted)}
-.draw-slot-item.is-bye .draw-slot-head span{color:var(--gold);font-weight:600}
-.draw-slot-item input{width:100%;min-height:38px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink);font-size:13px}
+.draw-slot-head strong{font-family:var(--display);font-size:14px;color:var(--ink)}
+.slot-reorder-btns{display:inline-flex;align-items:center;gap:4px}
+.slot-reorder-btns .icon-btn{width:28px;height:28px;min-width:28px;min-height:28px;border:1px solid var(--line);border-radius:5px;background:var(--surface);color:var(--ink);display:inline-flex;align-items:center;justify-content:center}
+.slot-state-pill{font-size:10px;color:var(--muted);padding:2px 6px;border-radius:4px;background:var(--surface)}
+.draw-slot-item.is-dup .slot-state-pill{color:var(--red);font-weight:700}
+.draw-slot-item input{width:100%;min-height:40px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink);font-size:13px}
+.field-error-msg{display:block;margin-top:6px;font-size:12px;font-weight:600;color:var(--red);line-height:1.5}
+.odd-bye-list{display:flex;flex-direction:column;gap:12px;margin-top:14px}
+.odd-bye-card{padding:16px;border:1px solid var(--line);border-radius:10px;background:var(--surface-soft);display:flex;flex-direction:column;gap:12px}
+.odd-bye-card-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+.odd-bye-confirmed{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0;font-size:13px;color:var(--ink)}
+.odd-bye-confirmed span{color:var(--green);font-weight:600}
+.odd-bye-controls{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.odd-bye-controls select{min-height:44px;min-width:220px;flex:1}
+.bracket-bye-card{width:100%;border:1px dashed var(--green);border-radius:8px;background:var(--surface);overflow:hidden;box-shadow:var(--card-shadow)}
+.bracket-bye-card.pending{border-color:var(--gold)}
+.bracket-bye-heading{display:flex;align-items:center;gap:6px;padding:6px 10px;font-size:10px;font-weight:700;background:#16765a14;color:var(--green);line-height:1.35}
+.bracket-bye-card.pending .bracket-bye-heading{background:#b48a4018;color:var(--gold)}
+.bracket-bye-team{display:flex;align-items:center;gap:9px;padding:10px 12px;font-size:12px;color:var(--ink)}
+.bracket-bye-team strong{flex:1;min-width:0;overflow-wrap:anywhere}
+.bracket-scroll{-webkit-overflow-scrolling:touch}
 
 @media(max-width:960px){
   .admin-stats-extended{grid-template-columns:repeat(2,minmax(0,1fr))}

@@ -1,6 +1,6 @@
 const BASE=new URL(self.registration.scope).pathname.replace(/\/$/,'');
 const SCOPE_CACHE='ciel-cup-'+encodeURIComponent(BASE);
-const CACHE=SCOPE_CACHE+'-v2.0.5';
+const CACHE=SCOPE_CACHE+'-v2.0.6';
 const at=p=>BASE+p;
 const ASSETS=['/offline.html','/assets/ciel.png','/assets/ciel-white.png','/assets/accredite.png','/favicon.svg','/assets/icon-192.png','/assets/theme.js','/assets/eliminated-stamp.png'].map(at);
 self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(ASSETS)));self.skipWaiting();});

@@ -1,8 +1,10 @@
 'use client';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import Link from '@/components/site-link';
 import {
   Archive,
+  ArrowDown,
+  ArrowUp,
   ArrowUpRight,
   BookOpen,
   CalendarDays,
@@ -11,6 +13,7 @@ import {
   GitBranch,
   Goal,
   KeyRound,
+  Lock,
   Plus,
   Radio,
   Save,
@@ -25,7 +28,17 @@ import { Crest, Empty, Modal, Notice, Tag, useCup, matchStatusLabel } from '@/co
 import { dateLabel, timeLabel } from '@/lib/i18n';
 import { phaseLabels } from '@/lib/design';
 import { defaultRules } from '@/lib/rules-default';
-import { playerName, playerStats, scorers } from '@/lib/tournament';
+import {
+  evenBracketPlan,
+  normalize,
+  playerName,
+  playerStats,
+  qualifiedTeamsForRound,
+  roundByesMap,
+  scorers,
+  tournamentHasStarted,
+  validateEvenParticipantCount,
+} from '@/lib/tournament';
 import { newMatchEvent } from '@/lib/events';
 import type {
   AdminUser,
@@ -168,124 +181,112 @@ export function AdminEditions({ busy, mutate }: { busy: boolean; mutate: MutateF
   );
 }
 
-/** 2. TOURNAMENTS: SMART KNOCKOUT GENERATOR (2..128) + DYNAMIC N-SLOT & BULK SEQUENTIAL DRAW ENTRY + EXPORT */
-function bracketMath(count: number) {
-  const n = Math.max(2, Math.min(128, Math.floor(count) || 2));
-  let size = 2;
-  while (size < n) size *= 2;
-  const rounds = Math.round(Math.log2(size));
-  const byes = size - n;
-  const prelimMatches = byes > 0 ? n - size / 2 : size / 2;
-  const realMatches = n - 1;
-  return { n, size, rounds, byes, prelimMatches, realMatches };
+/** 2. TOURNAMENTS: EXACT EVEN-N GENERATOR + N NUMBERED DRAW SLOTS + ODD-ROUND BYE CONFIRMATION */
+function initialSlotNamesFromCup(cup: ReturnType<typeof useCup>['cup'], size: number): string[] {
+  const fromDraw = cup.drawSlots ?? [];
+  const teamById = new Map(cup.teams.map(tm => [tm.id, tm.name]));
+  return Array.from({ length: size }, (_, i) => {
+    const tid = fromDraw[i];
+    return tid ? teamById.get(tid) ?? '' : '';
+  });
 }
 
 export function AdminTournaments({ busy, mutate }: { busy: boolean; mutate: MutateFn }) {
   const { cup, lang, t } = useCup();
-  const presets = [2, 4, 8, 16, 32, 64, 128];
-  const [participants, setParticipants] = useState<number>(Math.max(2, Math.min(128, cup.teams.length || 8)));
-  const [participantsInput, setParticipantsInput] = useState<string>(String(Math.max(2, Math.min(128, cup.teams.length || 8))));
-  const [venue, setVenue] = useState('Terrain CIEL');
+  const initialSize =
+    cup.tournamentSize && cup.tournamentSize >= 2 && cup.tournamentSize % 2 === 0
+      ? cup.tournamentSize
+      : Math.max(2, cup.matches.filter(m => m.round === 0).length * 2 || 8);
+
+  const [participantsInput, setParticipantsInput] = useState<string>(String(initialSize));
+  const [venue, setVenue] = useState(cup.matches[0]?.venue || 'Terrain CIEL');
   const [startDate, setStartDate] = useState(() => new Date(Date.now() + 86400000).toISOString().slice(0, 16));
-  const [autoCreateTeams, setAutoCreateTeams] = useState(false);
   const [ackGen, setAckGen] = useState(false);
+  const [submitAttempted, setSubmitAttempted] = useState(false);
 
-  // Dynamic N-slot draw selector + synced bulk text entry
   const [entryMode, setEntryMode] = useState<'slots' | 'text'>('slots');
-  const [slotNames, setSlotNames] = useState<string[]>(() => Array.from({ length: Math.max(2, Math.min(128, cup.teams.length || 8)) }, () => ''));
-  const [ackDraw, setAckDraw] = useState(false);
+  const [slotNames, setSlotNames] = useState<string[]>(() => initialSlotNamesFromCup(cup, initialSize));
+  const [byeSelections, setByeSelections] = useState<Record<string, string>>({});
 
-  const stats = bracketMath(participants);
+  // Sync slots cleanly when cup revision changes from server (e.g. after generateBracket / reload)
+  useEffect(() => {
+    const serverSize =
+      cup.tournamentSize && cup.tournamentSize >= 2 && cup.tournamentSize % 2 === 0
+        ? cup.tournamentSize
+        : cup.matches.filter(m => m.round === 0).length * 2;
+    if (serverSize >= 2) {
+      setParticipantsInput(String(serverSize));
+      setSlotNames(initialSlotNamesFromCup(cup, serverSize));
+    }
+  }, [cup.revision]);
 
-  function applyParticipantCount(nextCount: number) {
-    const clamped = Math.max(2, Math.min(128, Math.floor(nextCount) || 2));
-    setParticipants(clamped);
-    setParticipantsInput(String(clamped));
-    setSlotNames(prev => {
-      if (prev.length === clamped) return prev;
-      if (prev.length < clamped) return [...prev, ...Array.from({ length: clamped - prev.length }, () => '')];
-      return prev.slice(0, clamped);
-    });
-  }
+  const locked = tournamentHasStarted(cup);
+  const validation = validateEvenParticipantCount(participantsInput, lang);
+  const activeCount = validation.valid ? validation.value : slotNames.length;
+  const plan = validation.valid ? evenBracketPlan(validation.value) : null;
+  const byesMap = roundByesMap(cup);
 
-  function onParticipantsInputChange(rawVal: string) {
-    const cleaned = rawVal.replace(/[^\d]/g, '').slice(0, 3);
-    setParticipantsInput(cleaned);
-    if (cleaned !== '') {
-      const parsed = Number(cleaned);
-      if (parsed >= 2 && parsed <= 128) {
-        setParticipants(parsed);
-        setSlotNames(prev => {
-          if (prev.length === parsed) return prev;
-          if (prev.length < parsed) return [...prev, ...Array.from({ length: parsed - prev.length }, () => '')];
-          return prev.slice(0, parsed);
-        });
-      }
+  // Resize slot array dynamically when a valid even N is typed (preserving entered names, never creating fake teams!)
+  function onParticipantsChange(rawVal: string) {
+    setParticipantsInput(rawVal);
+    const check = validateEvenParticipantCount(rawVal, lang);
+    if (check.valid) {
+      const nextN = check.value;
+      setSlotNames(prev => {
+        if (prev.length === nextN) return prev;
+        if (prev.length < nextN) return [...prev, ...Array.from({ length: nextN - prev.length }, () => '')];
+        return prev.slice(0, nextN);
+      });
     }
   }
 
-  function onParticipantsBlur() {
-    const parsed = Number(participantsInput);
-    applyParticipantCount(Number.isFinite(parsed) && parsed >= 2 ? parsed : 2);
+  // Real-time duplicate detection across the N slots
+  const nameCounts = new Map<string, number>();
+  for (const raw of slotNames) {
+    const key = normalize(raw);
+    if (key) nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
   }
-
+  const duplicateKeys = new Set(
+    Array.from(nameCounts.entries())
+      .filter(([, count]) => count > 1)
+      .map(([k]) => k)
+  );
+  const hasDuplicates = duplicateKeys.size > 0;
   const filledCount = slotNames.filter(s => s.trim().length > 0).length;
   const drawText = slotNames.join('\n');
 
   function setDrawFromText(rawText: string) {
     const lines = rawText.split(/\r?\n/);
-    const targetLen = Math.max(participants, Math.min(128, lines.length));
-    if (targetLen !== participants && lines.filter(l => l.trim()).length > participants) {
-      const clamped = Math.max(2, Math.min(128, lines.filter(l => l.trim()).length));
-      setParticipants(clamped);
-      setParticipantsInput(String(clamped));
-      setSlotNames(Array.from({ length: clamped }, (_, i) => lines[i] ?? ''));
-      return;
-    }
-    setSlotNames(Array.from({ length: participants }, (_, i) => lines[i] ?? ''));
+    setSlotNames(Array.from({ length: activeCount }, (_, i) => lines[i] ?? ''));
   }
 
-  function fillFromExistingTeams() {
-    const names = cup.teams.map(tm => tm.name);
-    setSlotNames(Array.from({ length: participants }, (_, i) => names[i] ?? ''));
-  }
-
-  function autoCompleteSlots() {
-    const prefix = lang === 'ar' ? 'فريق' : lang === 'en' ? 'Team' : 'Équipe';
-    const used = new Set(slotNames.map(s => s.trim().toLocaleLowerCase()).filter(Boolean));
-    const existingUnused = cup.teams
-      .map(tm => tm.name)
-      .filter(name => !used.has(name.trim().toLocaleLowerCase()));
-    let exIdx = 0;
-    let seq = 1;
+  function assignExistingTeams() {
+    if (locked) return;
+    const used = new Set(slotNames.map(s => normalize(s)).filter(Boolean));
+    const available = cup.teams.map(tm => tm.name).filter(name => !used.has(normalize(name)));
+    let cursor = 0;
     setSlotNames(prev =>
-      Array.from({ length: participants }, (_, i) => {
-        const current = (prev[i] ?? '').trim();
-        if (current) return prev[i];
-        if (exIdx < existingUnused.length) {
-          const picked = existingUnused[exIdx++];
-          used.add(picked.trim().toLocaleLowerCase());
-          return picked;
-        }
-        while (used.has(`${prefix} ${seq}`.toLocaleLowerCase())) seq++;
-        const generated = `${prefix} ${seq++}`;
-        used.add(generated.toLocaleLowerCase());
-        return generated;
+      Array.from({ length: activeCount }, (_, i) => {
+        if ((prev[i] ?? '').trim()) return prev[i];
+        return cursor < available.length ? available[cursor++] : '';
       })
     );
   }
 
-  function shuffleSlots() {
-    const filled = slotNames.map(s => s.trim()).filter(Boolean);
-    for (let i = filled.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [filled[i], filled[j]] = [filled[j], filled[i]];
-    }
-    setSlotNames(Array.from({ length: participants }, (_, i) => filled[i] ?? ''));
+  function moveSlot(index: number, delta: -1 | 1) {
+    if (locked) return;
+    const target = index + delta;
+    if (target < 0 || target >= slotNames.length) return;
+    setSlotNames(prev => {
+      const copy = [...prev];
+      [copy[index], copy[target]] = [copy[target], copy[index]];
+      return copy;
+    });
   }
 
   function clearSlots() {
-    setSlotNames(Array.from({ length: participants }, () => ''));
+    if (locked) return;
+    setSlotNames(Array.from({ length: activeCount }, () => ''));
   }
 
   function exportJson() {
@@ -298,46 +299,51 @@ export function AdminTournaments({ busy, mutate }: { busy: boolean; mutate: Muta
     URL.revokeObjectURL(url);
   }
 
-  async function generateEmpty(e: FormEvent) {
+  async function generateBracket(e: FormEvent) {
     e.preventDefault();
-    const validN = Math.max(2, Math.min(128, Number(participantsInput) || participants));
-    applyParticipantCount(validN);
+    setSubmitAttempted(true);
+    if (locked || !validation.valid) return;
     const ok = await mutate({
       action: 'generateBracket',
-      participants: validN,
+      participants: validation.value,
       venue,
       startDate: new Date(startDate + 'Z').toISOString(),
       orderedTeamIds: [],
-      autoCreateTeams,
       acknowledgeReset: cup.matches.length === 0 ? true : ackGen,
     });
-    if (ok) setAckGen(false);
+    if (ok) {
+      setAckGen(false);
+      setSubmitAttempted(false);
+    }
   }
 
-  async function applySequentialDraw(e: FormEvent) {
+  async function saveDrawSlots(e: FormEvent) {
     e.preventDefault();
-    const lines = slotNames.map(l => l.trim()).filter(Boolean);
-    if (lines.length < 2) return;
-    const entries = lines.map(name => ({ teamName: name }));
+    setSubmitAttempted(true);
+    if (locked || !validation.valid || hasDuplicates) return;
+    const entries = Array.from({ length: validation.value }, (_, i) => ({
+      teamName: (slotNames[i] ?? '').trim(),
+    }));
+    const needsResetAck =
+      cup.matches.length > 0 &&
+      (cup.tournamentSize ?? 0) !== validation.value;
+    if (needsResetAck && !ackGen) return;
     const ok = await mutate({
       action: 'assignBracketTeams',
-      participants: Math.max(participants, entries.length),
+      participants: validation.value,
       entries,
-      acknowledgeReset: cup.matches.every(m => !m.validated || m.bye) ? true : ackDraw,
+      acknowledgeReset: needsResetAck ? ackGen : true,
     });
-    if (ok) setAckDraw(false);
+    if (ok) {
+      setAckGen(false);
+      setSubmitAttempted(false);
+    }
   }
 
-  function slotRoleLabel(index: number): string {
-    if (stats.byes > 0 && index < stats.byes) {
-      return lang === 'ar' ? 'إعفاء (تأهل مباشر)' : lang === 'en' ? 'Auto BYE' : 'Exempté (BYE)';
-    }
-    const pairIdx = Math.floor((index - stats.byes) / 2) + 1;
-    const isHome = (index - stats.byes) % 2 === 0;
-    if (lang === 'ar') return `مباراة ${pairIdx} (${isHome ? 'أ' : 'ب'})`;
-    if (lang === 'en') return `Match ${pairIdx} (${isHome ? 'H' : 'A'})`;
-    return `Match ${pairIdx} (${isHome ? 'Dom.' : 'Ext.'})`;
-  }
+  const oddRoundEntries = Object.keys(byesMap)
+    .map(k => Number(k))
+    .filter(r => Number.isInteger(r) && r >= 1 && r < cup.rounds.length)
+    .sort((a, b) => a - b);
 
   return (
     <div className="admin-stack">
@@ -356,169 +362,164 @@ export function AdminTournaments({ busy, mutate }: { busy: boolean; mutate: Muta
           </div>
         </div>
 
-        <form onSubmit={generateEmpty}>
+        {locked && (
+          <Notice tone="warning">
+            <Lock size={15} />{' '}
+            {lang === 'ar'
+              ? 'لقد انطلقت البطولة: تم قفل تعديل عدد الفرق وإعادة إنشاء الجدول لحماية النتائج الحالية.'
+              : lang === 'en'
+              ? 'Tournament already started: modifying the participant count or regenerating the bracket is locked.'
+              : 'Le tournoi a commencé : la modification du nombre d’équipes et la régénération du tableau sont verrouillées.'}
+          </Notice>
+        )}
+
+        <form onSubmit={generateBracket} noValidate>
           <h3>
             {lang === 'ar'
-              ? 'إنشاء جدول خروج المغلوب (من 2 إلى 128 فريقاً)'
+              ? 'إعداد جدول الفرق (أي عدد زوجي ≥ 2، بدون حد عند 32)'
               : lang === 'en'
-              ? 'Generate knockout bracket (any number from 2 to 128 teams)'
-              : 'Générer un tableau à élimination directe (n’importe quel nombre de 2 à 128 équipes)'}
+              ? 'Configure exact team bracket (any even integer ≥ 2, no cap at 32)'
+              : 'Générer le tableau des équipes (nombre pair libre ≥ 2, sans limite à 32)'}
           </h3>
-          <div className="preset-chips">
-            {presets.map(n => (
-              <button
-                type="button"
-                key={n}
-                className={`btn btn-ghost chip-btn ${participants === n ? 'active' : ''}`}
-                onClick={() => applyParticipantCount(n)}
-              >
-                {n} {t.participants}
-              </button>
-            ))}
-          </div>
+
           <div className="form-grid">
             <label className="field">
               <span>
                 {lang === 'ar'
-                  ? 'عدد الفرق الدقيق (مثلاً 38، 24، 12…)'
+                  ? 'عدد الفرق (عدد صحيح زوجي ≥ 2، مثلاً 6، 10، 38، 52، 100)'
                   : lang === 'en'
-                  ? 'Exact number of teams (e.g. 38, 24, 12…)'
-                  : 'Nombre exact d’équipes (ex. 38, 24, 12…)'}
+                  ? 'Number of teams (even integer ≥ 2, e.g. 6, 10, 38, 52, 100)'
+                  : 'Nombre d’équipes (entier pair ≥ 2, ex. 6, 10, 38, 52, 100)'}
               </span>
-              <div className="stepper-input">
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  aria-label="-1"
-                  onClick={() => applyParticipantCount(participants - 1)}
-                  disabled={participants <= 2}
-                >
-                  −
-                </button>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  required
-                  value={participantsInput}
-                  onChange={e => onParticipantsInputChange(e.target.value)}
-                  onBlur={onParticipantsBlur}
-                  placeholder="38"
-                />
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  aria-label="+1"
-                  onClick={() => applyParticipantCount(participants + 1)}
-                  disabled={participants >= 128}
-                >
-                  +
-                </button>
-              </div>
+              <input
+                type="text"
+                inputMode="numeric"
+                aria-invalid={!validation.valid}
+                aria-describedby="participants-validation-msg"
+                disabled={locked}
+                value={participantsInput}
+                onChange={e => onParticipantsChange(e.target.value)}
+                placeholder="38"
+              />
+              {!validation.valid && (
+                <small id="participants-validation-msg" className="field-error-msg" role="alert">
+                  {validation.error}
+                </small>
+              )}
             </label>
             <label className="field">
               <span>{t.dateTime} (UTC)</span>
               <input
                 type="datetime-local"
                 required
+                disabled={locked}
                 value={startDate}
                 onChange={e => setStartDate(e.target.value)}
               />
             </label>
             <label className="field">
               <span>{t.venue}</span>
-              <input required maxLength={100} value={venue} onChange={e => setVenue(e.target.value)} />
+              <input required maxLength={100} disabled={locked} value={venue} onChange={e => setVenue(e.target.value)} />
             </label>
           </div>
 
-          <div className="bracket-preview-box" role="status" aria-live="polite">
-            <div className="bracket-preview-grid">
-              <div>
-                <strong>{stats.n}</strong>
-                <span>{t.participants}</span>
+          {plan && (
+            <div className="bracket-preview-box" role="status" aria-live="polite">
+              <div className="bracket-preview-grid">
+                <div>
+                  <strong>{plan.participants}</strong>
+                  <span>
+                    {lang === 'ar' ? 'عدد المشاركين' : lang === 'en' ? 'Participants' : 'Participants'}
+                  </span>
+                </div>
+                <div>
+                  <strong>
+                    {filledCount} / {plan.participants}
+                  </strong>
+                  <span>
+                    {lang === 'ar' ? 'الأماكن المعبأة' : lang === 'en' ? 'Slots filled' : 'Places renseignées'}
+                  </span>
+                </div>
+                <div>
+                  <strong>{plan.firstRoundMatches}</strong>
+                  <span>
+                    {lang === 'ar' ? 'مباريات الدور الأول' : lang === 'en' ? 'First-round matches' : 'Matchs au 1er tour'}
+                  </span>
+                </div>
+                <div>
+                  <strong>{plan.totalMatches}</strong>
+                  <span>
+                    {lang === 'ar' ? 'مجموع المباريات المطلوبة' : lang === 'en' ? 'Total matches needed' : 'Total matchs nécessaires'}
+                  </span>
+                </div>
               </div>
-              <div>
-                <strong>{stats.rounds}</strong>
-                <span>{lang === 'ar' ? 'الأدوار' : lang === 'en' ? 'Rounds' : 'Tours'}</span>
-              </div>
-              <div>
-                <strong>{stats.realMatches}</strong>
-                <span>{lang === 'ar' ? 'المباريات الفعلية' : lang === 'en' ? 'Real matches' : 'Matchs réels'}</span>
-              </div>
-              <div>
-                <strong>{stats.byes}</strong>
-                <span>{lang === 'ar' ? 'إعفاءات تلقائية (BYE)' : lang === 'en' ? 'Auto BYEs' : 'Exemptions (BYE)'}</span>
-              </div>
-            </div>
-            <p className="bracket-preview-note">
-              {stats.byes > 0
-                ? lang === 'ar'
-                  ? `لـ ${stats.n} فريقاً: ${stats.prelimMatches} مباراة تمهيدية (${stats.prelimMatches * 2} فريقاً) + ${stats.byes} فريقاً يتأهلون مباشرة إلى دور الـ ${stats.size / 2}.`
+              <p className="bracket-preview-note">
+                {lang === 'ar'
+                  ? `الدور الأول: ${plan.participants} فريقاً → ${plan.firstRoundMatches} مباراة (لا توجد فرق وهمية ولا إعفاءات في الدور الأول).`
                   : lang === 'en'
-                  ? `For ${stats.n} teams: ${stats.prelimMatches} preliminary matches (${stats.prelimMatches * 2} teams) + ${stats.byes} teams receive automatic BYEs into the Round of ${stats.size / 2}.`
-                  : `Pour ${stats.n} équipes : ${stats.prelimMatches} matchs préliminaires (${stats.prelimMatches * 2} équipes) + ${stats.byes} exemptions automatiques (BYE) directement en tableau de ${stats.size / 2}.`
-                : lang === 'ar'
-                ? `جدول متوازن بالكامل لـ ${stats.n} فريقاً (${stats.prelimMatches} مباراة في الدور الأول دون إعفاءات).`
-                : lang === 'en'
-                ? `Balanced power-of-2 bracket for ${stats.n} teams (${stats.prelimMatches} first-round matches, 0 BYEs).`
-                : `Tableau parfaitement équilibré pour ${stats.n} équipes (${stats.prelimMatches} matchs au 1er tour, aucune exemption).`}
-            </p>
-          </div>
+                  ? `First round: ${plan.participants} teams → ${plan.firstRoundMatches} matches (exact slots, no padding to 32/64 and no fake teams).`
+                  : `Premier tour : ${plan.participants} équipes → ${plan.firstRoundMatches} rencontres exactes (aucun arrondi à 32 ou 64, aucune fausse équipe créée).`}
+                {plan.oddRounds.length > 0 && (
+                  <>
+                    {' '}
+                    {lang === 'ar'
+                      ? `الأدوار اللاحقة ذات العدد الفردي (${plan.oddRounds.map(r => `الدور ${r.round + 1}: ${r.teams} فرق`).join('، ')}) ستتيح اختيار الفريق المعفى قبل انطلاق الدور.`
+                      : lang === 'en'
+                      ? `Subsequent odd rounds (${plan.oddRounds.map(r => `Round ${r.round + 1}: ${r.teams} teams`).join(', ')}) allow the admin to choose & confirm 1 exempted team before starting the round.`
+                      : `Les tours suivants à effectif impair (${plan.oddRounds.map(r => `Tour ${r.round + 1} : ${r.teams} éq.`).join(', ')}) permettront de choisir et confirmer l’équipe exemptée avant le début du tour.`}
+                  </>
+                )}
+              </p>
+            </div>
+          )}
 
-          <label className="checkbox-field">
-            <input
-              type="checkbox"
-              checked={autoCreateTeams}
-              onChange={e => setAutoCreateTeams(e.target.checked)}
-            />
-            <span>
-              {lang === 'ar'
-                ? `إنشاء وتوزيع ${stats.n} فريقاً تلقائياً الآن (استخدام الفرق الموجودة + إكمال الباقي حتى ${stats.n})`
-                : lang === 'en'
-                ? `Also auto-generate & place all ${stats.n} teams now (reuses existing teams + creates missing slots up to ${stats.n})`
-                : `Générer et placer automatiquement les ${stats.n} équipes maintenant (réutilise les équipes existantes + crée les manquantes jusqu’à ${stats.n})`}
-            </span>
-          </label>
-
-          {cup.matches.length > 0 && (
+          {cup.matches.length > 0 && !locked && (
             <label className="checkbox-field">
               <input type="checkbox" checked={ackGen} onChange={e => setAckGen(e.target.checked)} />
               <span>
                 {lang === 'ar'
-                  ? 'أؤكد استبدال جدول المباريات الحالي بالجدول الجديد'
+                  ? 'أؤكد استبدال الجدول الحالي بجدول جديد (لا يمكن استبدال جدول موجود دون تأكيد)'
                   : lang === 'en'
-                  ? 'I confirm replacing the current bracket matches with the newly generated bracket'
-                  : 'Je confirme le remplacement des rencontres actuelles par le nouveau tableau'}
+                  ? 'I confirm replacing the existing unstarted bracket with the new structure'
+                  : 'Je confirme le remplacement du tableau existant (non commencé) par le nouveau tableau'}
               </span>
             </label>
           )}
-          <button className="btn btn-navy" disabled={busy || (cup.matches.length > 0 && !ackGen)}>
+          <button
+            className="btn btn-navy"
+            disabled={busy || locked || !validation.valid || (cup.matches.length > 0 && !ackGen)}
+          >
             <GitBranch size={15} />{' '}
-            {autoCreateTeams
+            {validation.valid
               ? lang === 'ar'
-                ? `إنشاء جدول + ${stats.n} فريقاً`
+                ? `إنشاء ${validation.value} مكاناً (${validation.value / 2} مباراة في الدور الأول)`
                 : lang === 'en'
-                ? `Generate bracket + ${stats.n} teams`
-                : `Générer le tableau + ${stats.n} équipes`
+                ? `Generate ${validation.value} slots (${validation.value / 2} Round 1 matches)`
+                : `Générer ${validation.value} emplacements (${validation.value / 2} matchs au 1er tour)`
               : lang === 'ar'
-              ? `إنشاء جدول فارغ (${stats.n} مكاناً)`
+              ? 'إنشاء جدول الفرق'
               : lang === 'en'
-              ? `Generate empty bracket (${stats.n} slots)`
-              : `Générer le tableau vide (${stats.n} places)`}
+              ? 'Generate team bracket'
+              : 'Générer le tableau'}
           </button>
+          {submitAttempted && !validation.valid && (
+            <p className="field-error-msg" role="alert">
+              {validation.error}
+            </p>
+          )}
         </form>
       </section>
 
       <section className="panel admin-form">
-        <form onSubmit={applySequentialDraw}>
+        <form onSubmit={saveDrawSlots}>
           <div className="admin-section-head">
             <div>
               <h2>
                 {lang === 'ar'
-                  ? `اختيار وترتيب ${stats.n} فريقاً حسب القرعة`
+                  ? `الفرق المدخلة: ${filledCount} / ${activeCount}`
                   : lang === 'en'
-                  ? `Team selection & draw order (${filledCount} / ${stats.n} teams)`
-                  : `Sélection & ordre du tirage (${filledCount} / ${stats.n} équipes)`}
+                  ? `Teams entered: ${filledCount} / ${activeCount}`
+                  : `Équipes renseignées : ${filledCount} / ${activeCount}`}
               </h2>
             </div>
             <div className="review-actions">
@@ -527,46 +528,49 @@ export function AdminTournaments({ busy, mutate }: { busy: boolean; mutate: Muta
                 className={`btn btn-ghost chip-btn ${entryMode === 'slots' ? 'active' : ''}`}
                 onClick={() => setEntryMode('slots')}
               >
-                {lang === 'ar' ? `شبكة (${stats.n})` : lang === 'en' ? `Slots (${stats.n})` : `Grille (${stats.n})`}
+                {lang === 'ar' ? `أسطر مرقمة (${activeCount})` : lang === 'en' ? `Numbered rows (${activeCount})` : `Lignes numérotées (${activeCount})`}
               </button>
               <button
                 type="button"
                 className={`btn btn-ghost chip-btn ${entryMode === 'text' ? 'active' : ''}`}
                 onClick={() => setEntryMode('text')}
               >
-                {lang === 'ar' ? 'قائمة نصية' : lang === 'en' ? 'Bulk text' : 'Liste texte'}
+                {lang === 'ar' ? 'إدخال جماعي (لصق)' : lang === 'en' ? 'Bulk paste' : 'Saisie en lot'}
               </button>
             </div>
           </div>
 
           <div className="draw-helper-bar">
-            <button type="button" className="btn btn-ghost" onClick={fillFromExistingTeams}>
+            <button type="button" className="btn btn-ghost" disabled={locked} onClick={assignExistingTeams}>
               <Users size={15} />{' '}
-              {lang === 'ar' ? 'تعبئة الفرق الحالية' : lang === 'en' ? 'Load existing teams' : 'Charger existantes'}
-            </button>
-            <button type="button" className="btn btn-ghost" onClick={autoCompleteSlots}>
-              <Plus size={15} />{' '}
               {lang === 'ar'
-                ? `إكمال حتى ${stats.n} فريقاً`
+                ? 'تعيين الفرق الموجودة دون تكرار'
                 : lang === 'en'
-                ? `Auto-fill up to ${stats.n}`
-                : `Compléter jusqu’à ${stats.n}`}
+                ? 'Assign existing teams (no duplicates)'
+                : 'Affecter les équipes existantes'}
             </button>
-            <button type="button" className="btn btn-ghost" onClick={shuffleSlots} disabled={filledCount < 2}>
-              {lang === 'ar' ? 'خلط عشوائي' : lang === 'en' ? 'Shuffle' : 'Mélanger'}
-            </button>
-            <button type="button" className="btn btn-ghost" onClick={clearSlots} disabled={filledCount === 0}>
-              <X size={14} /> {lang === 'ar' ? 'مسح' : lang === 'en' ? 'Clear' : 'Vider'}
+            <button type="button" className="btn btn-ghost" disabled={locked || filledCount === 0} onClick={clearSlots}>
+              <X size={14} /> {lang === 'ar' ? 'تفريغ الأماكن' : lang === 'en' ? 'Clear slots' : 'Vider les places'}
             </button>
           </div>
 
           <p className="form-help">
             {lang === 'ar'
-              ? `تم إنشاء ${stats.n} خانة تلقائياً. اكتب اسم فريق موجود أو جديد في كل خانة، أو اضغط "إكمال حتى ${stats.n} فريقاً" لتوليدها فوراً.`
+              ? 'أدخل الفرق حسب ترتيب القرعة (المكان 1 ضد 2 = المباراة 1، المكان 3 ضد 4 = المباراة 2…). يمكن ترك بعض الأماكن فارغة حالياً (مكان شاغر وليس إعفاءً).'
               : lang === 'en'
-              ? `${stats.n} team slots generated automatically. Pick an existing team or type any new name in each slot, or click “Auto-fill up to ${stats.n}” to populate instantly.`
-              : `${stats.n} emplacements générés automatiquement. Saisissez une équipe existante ou un nouveau nom dans chaque case, ou cliquez sur « Compléter jusqu’à ${stats.n} » pour tout remplir en un clic.`}
+              ? 'Enter teams in exact offline draw order (Slot #1 vs #2 = Match 1, Slot #3 vs #4 = Match 2…). Empty slots stay clearly marked as unfilled places (not BYEs).'
+              : 'Renseignez les équipes dans l’ordre du tirage au sort (Place #1 vs #2 = Match 1, Place #3 vs #4 = Match 2…). Les places laissées vides restent des emplacements libres (distincts d’une exemption).'}
           </p>
+
+          {hasDuplicates && (
+            <Notice tone="error">
+              {lang === 'ar'
+                ? 'تنبيه: تم إدخال نفس الفريق أكثر من مرة. لا يمكن تعيين نفس الفريق مرتين.'
+                : lang === 'en'
+                ? 'Duplicate team detected: the same team cannot be assigned twice.'
+                : 'Doublon détecté : impossible d’affecter deux fois la même équipe dans le tableau.'}
+            </Notice>
+          )}
 
           <datalist id="rc-existing-teams-list">
             {cup.teams.map(tm => (
@@ -576,33 +580,80 @@ export function AdminTournaments({ busy, mutate }: { busy: boolean; mutate: Muta
 
           {entryMode === 'slots' ? (
             <div className="draw-slots-grid">
-              {slotNames.map((val, idx) => (
-                <div className={`draw-slot-item ${stats.byes > 0 && idx < stats.byes ? 'is-bye' : ''}`} key={idx}>
-                  <div className="draw-slot-head">
-                    <strong>#{idx + 1}</strong>
-                    <span>{slotRoleLabel(idx)}</span>
+              {slotNames.map((val, idx) => {
+                const matchNum = Math.floor(idx / 2) + 1;
+                const isHome = idx % 2 === 0;
+                const normVal = normalize(val);
+                const isDup = Boolean(normVal && duplicateKeys.has(normVal));
+                const isEmpty = !val.trim();
+                return (
+                  <div className={`draw-slot-item ${isDup ? 'is-dup' : ''} ${isEmpty ? 'is-empty-slot' : ''}`} key={idx}>
+                    <div className="draw-slot-head">
+                      <strong>
+                        #{idx + 1} · {lang === 'ar' ? `مباراة ${matchNum}` : `Match ${matchNum}`} ({isHome ? (lang === 'ar' ? 'أ' : lang === 'en' ? 'H' : 'Dom.') : (lang === 'ar' ? 'ب' : lang === 'en' ? 'A' : 'Ext.')})
+                      </strong>
+                      <div className="slot-reorder-btns">
+                        <span className="slot-state-pill">
+                          {isDup
+                            ? lang === 'ar' ? 'مكرر' : lang === 'en' ? 'Duplicate' : 'Doublon'
+                            : isEmpty
+                            ? lang === 'ar' ? 'مكان شاغر' : lang === 'en' ? 'Empty slot' : 'Place libre'
+                            : '✓'}
+                        </span>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          disabled={locked || idx === 0}
+                          aria-label={`Move #${idx + 1} up`}
+                          onClick={() => moveSlot(idx, -1)}
+                        >
+                          <ArrowUp size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          disabled={locked || idx === slotNames.length - 1}
+                          aria-label={`Move #${idx + 1} down`}
+                          onClick={() => moveSlot(idx, 1)}
+                        >
+                          <ArrowDown size={13} />
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      type="text"
+                      list="rc-existing-teams-list"
+                      maxLength={70}
+                      disabled={locked}
+                      placeholder={
+                        lang === 'ar'
+                          ? `مكان شاغر #${idx + 1} — اختر أو اكتب اسم الفريق`
+                          : lang === 'en'
+                          ? `Empty slot #${idx + 1} — pick or type team name`
+                          : `Place libre #${idx + 1} — choisir ou saisir une équipe`
+                      }
+                      value={val}
+                      onChange={e => {
+                        const next = e.target.value;
+                        setSlotNames(prev => prev.map((v, i) => (i === idx ? next : v)));
+                      }}
+                    />
                   </div>
-                  <input
-                    type="text"
-                    list="rc-existing-teams-list"
-                    maxLength={70}
-                    placeholder={`${lang === 'ar' ? 'فريق' : lang === 'en' ? 'Team' : 'Équipe'} ${idx + 1}`}
-                    value={val}
-                    onChange={e => {
-                      const next = e.target.value;
-                      setSlotNames(prev => prev.map((v, i) => (i === idx ? next : v)));
-                    }}
-                  />
-                </div>
-              ))}
+                );
+              })}
             </div>
           ) : (
             <label className="field">
               <span>
-                {t.teams} ({filledCount} / {stats.n})
+                {lang === 'ar'
+                  ? `الفرق المدخلة: ${filledCount} / ${activeCount} (اسم فريق واحد في كل سطر)`
+                  : lang === 'en'
+                  ? `Teams entered: ${filledCount} / ${activeCount} (one team name per line)`
+                  : `Équipes renseignées : ${filledCount} / ${activeCount} (un nom d’équipe par ligne)`}
               </span>
               <textarea
-                rows={Math.min(18, Math.max(8, stats.n))}
+                rows={Math.min(20, Math.max(8, activeCount))}
+                disabled={locked}
                 placeholder={'Atlas FC\nLes Phénix\nTingis Lions\nÉtoile CIEL\n...'}
                 value={drawText}
                 onChange={e => setDrawFromText(e.target.value)}
@@ -610,29 +661,143 @@ export function AdminTournaments({ busy, mutate }: { busy: boolean; mutate: Muta
             </label>
           )}
 
-          {cup.matches.some(m => m.validated && !m.bye) && (
-            <label className="checkbox-field">
-              <input type="checkbox" checked={ackDraw} onChange={e => setAckDraw(e.target.checked)} />
-              <span>{t.acknowledge}</span>
-            </label>
-          )}
           <button
             className="btn btn-red"
             disabled={
               busy ||
-              filledCount < 2 ||
-              (cup.matches.some(m => m.validated && !m.bye) && !ackDraw)
+              locked ||
+              !validation.valid ||
+              hasDuplicates ||
+              (cup.matches.length > 0 && (cup.tournamentSize ?? 0) !== (validation.valid ? validation.value : 0) && !ackGen)
             }
           >
             <Check size={15} />{' '}
             {lang === 'ar'
-              ? `تطبيق ${filledCount} فريقاً على الجدول`
+              ? `حفظ ترتيب ${filledCount} / ${activeCount} فريقاً`
               : lang === 'en'
-              ? `Apply ${filledCount} teams to bracket`
-              : `Appliquer les ${filledCount} équipes au tableau`}
+              ? `Save draw order (${filledCount} / ${activeCount} teams)`
+              : `Enregistrer les emplacements (${filledCount} / ${activeCount} équipes)`}
           </button>
         </form>
       </section>
+
+      {oddRoundEntries.length > 0 && (
+        <section className="panel admin-form">
+          <h2>
+            <Shield size={20} />{' '}
+            {lang === 'ar'
+              ? 'إعفاءات الأدوار الفردية اللاحقة'
+              : lang === 'en'
+              ? 'Subsequent odd-round exemptions (BYE)'
+              : 'Exemptions des tours suivants (effectif impair)'}
+          </h2>
+          <p className="form-help">
+            {lang === 'ar'
+              ? 'عندما يتأهل عدد فردي من الفرق إلى دور لاحق، اختر الفريق المعفى وأكّده قبل انطلاق هذا الدور. يتأهل الفريق المعفى مباشرة دون نتيجة أو أهداف أو بطاقات ولا يُحتسب كمباراة ملعوبة.'
+              : lang === 'en'
+              ? 'When an odd number of teams advance to a later round, choose and confirm the exempted team before starting that round. The exempted team advances with no invented score, goals, cards, or played match.'
+              : 'Lorsqu’un tour ultérieur comporte un nombre impair de qualifiés, choisissez et confirmez l’équipe exemptée avant de commencer ce tour. Elle avance sans score, but ni carton inventé, et l’exemption n’est pas comptée comme match joué.'}
+          </p>
+          <div className="odd-bye-list">
+            {oddRoundEntries.map(r => {
+              const rKey = String(r);
+              const confirmedId = byesMap[rKey] ?? null;
+              const confirmedTeam = confirmedId ? cup.teams.find(tm => tm.id === confirmedId) : null;
+              const pool = qualifiedTeamsForRound(cup, r);
+              const roundStarted = cup.matches.some(
+                m =>
+                  m.round >= r &&
+                  (m.status === 'live' ||
+                    m.status === 'finished' ||
+                    m.validated ||
+                    Boolean(m.winnerId) ||
+                    m.homeScore !== null ||
+                    m.awayScore !== null ||
+                    m.events.length > 0)
+              );
+              const selectedId = byeSelections[rKey] ?? confirmedId ?? pool.teams[0] ?? '';
+
+              return (
+                <div className="odd-bye-card" key={r}>
+                  <div className="odd-bye-card-head">
+                    <strong>{cup.rounds[r]?.[lang] ?? `Tour ${r + 1}`}</strong>
+                    {confirmedTeam ? (
+                      <Tag tone="green">
+                        {lang === 'ar'
+                          ? 'معفاة — متأهلة للدور التالي'
+                          : lang === 'en'
+                          ? 'Exempted — qualified for next round'
+                          : 'Exemptée — qualifiée au tour suivant'}
+                      </Tag>
+                    ) : (
+                      <Tag tone="gold">
+                        {pool.ready
+                          ? lang === 'ar'
+                            ? 'بانتظار التأكيد'
+                            : lang === 'en'
+                            ? 'Ready to confirm'
+                            : 'À confirmer'
+                          : lang === 'ar'
+                          ? 'بانتظار نتائج الدور السابق'
+                          : lang === 'en'
+                          ? 'Awaiting previous round winners'
+                          : 'En attente du tour précédent'}
+                      </Tag>
+                    )}
+                  </div>
+
+                  {confirmedTeam && (
+                    <p className="odd-bye-confirmed">
+                      <Crest team={confirmedTeam} size={26} />
+                      <strong>{confirmedTeam.name}</strong>
+                      <span>
+                        —{' '}
+                        {lang === 'ar'
+                          ? 'معفاة — متأهلة للدور التالي'
+                          : lang === 'en'
+                          ? 'Exempted — qualified for next round'
+                          : 'Exemptée — qualifiée au tour suivant'}
+                      </span>
+                    </p>
+                  )}
+
+                  {pool.ready && !roundStarted && (
+                    <div className="odd-bye-controls">
+                      <select
+                        aria-label={cup.rounds[r]?.[lang] ?? `Round ${r + 1}`}
+                        value={selectedId}
+                        onChange={e => setByeSelections(prev => ({ ...prev, [rKey]: e.target.value }))}
+                      >
+                        {pool.teams.map(tid => {
+                          const tm = cup.teams.find(x => x.id === tid);
+                          return (
+                            <option key={tid} value={tid}>
+                              {tm?.name ?? tid}
+                            </option>
+                          );
+                        })}
+                      </select>
+                      <button
+                        type="button"
+                        className="btn btn-navy"
+                        disabled={busy || !selectedId}
+                        onClick={() => void mutate({ action: 'confirmRoundBye', round: r, teamId: selectedId })}
+                      >
+                        <Check size={15} />{' '}
+                        {lang === 'ar'
+                          ? 'تأكيد الفريق المعفى'
+                          : lang === 'en'
+                          ? 'Confirm exempted team'
+                          : 'Confirmer l’équipe exemptée'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import type { Cup, Lang, Team, Match, MatchEventType } from '@/lib/types';
 import { text, dateLabel, timeLabel, type Labels } from '@/lib/i18n';
-import { champion, playerName } from '@/lib/tournament';
+import { champion, playerName, roundByesMap } from '@/lib/tournament';
 import { siteUrl } from '@/urls';
 import { latestMatchMinute, designText, phaseLabels } from '@/lib/design';
 
@@ -359,6 +359,9 @@ function MobileBracket() {
       <div className="mobile-round-panel" role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-tab-${current}`}>
         {current < cup.rounds.length ? (
           <div className="mobile-round-matches">
+            {Object.prototype.hasOwnProperty.call(roundByesMap(cup), String(current)) && (
+              <RoundByeCard round={current} />
+            )}
             {cup.matches
               .filter(m => m.round === current)
               .sort((a, b) => a.position - b.position)
@@ -391,21 +394,62 @@ function MobileBracket() {
   );
 }
 
+function RoundByeCard({ round }: { round: number }) {
+  const { cup, lang } = useCup();
+  const byes = roundByesMap(cup);
+  const teamId = byes[String(round)] ?? null;
+  const team = teamId ? cup.teams.find(x => x.id === teamId) : undefined;
+  const byeLabel =
+    lang === 'ar'
+      ? 'معفاة — متأهلة للدور التالي'
+      : lang === 'en'
+      ? 'Exempted — qualified for next round'
+      : 'Exemptée — qualifiée au tour suivant';
+  const pendingByeLabel =
+    lang === 'ar'
+      ? 'إعفاء بانتظار تأكيد اللجنة'
+      : lang === 'en'
+      ? 'Exemption awaiting confirmation'
+      : 'Exemption à confirmer';
+
+  return (
+    <div className={`bracket-bye-card ${team ? 'confirmed' : 'pending'}`} aria-label={byeLabel}>
+      <span className="bracket-bye-heading">
+        <Shield size={12} />
+        <span>{team ? byeLabel : pendingByeLabel}</span>
+      </span>
+      <div className="bracket-bye-team">
+        <Crest team={team} size={27} />
+        <strong>{team?.name ?? pendingByeLabel}</strong>
+        {team && <Check size={14} className="green-text" />}
+      </div>
+    </div>
+  );
+}
+
 function DesktopBracket() {
   const { cup, lang, t, openMatch } = useCup();
   if (!cup.bracketPublished) return <Notice tone="warning">{t.review}</Notice>;
   const rounds = cup.rounds;
   const n = rounds.length;
-  const counts = rounds.map((_, i) =>
-    Math.max(1, ...cup.matches.filter(m => m.round === i).map(m => m.position + 1), 2 ** (n - i - 1))
-  );
-  // Compact vertical spacing for 32/64/128-team brackets so they stay readable
-  const slotHeight = counts[0] > 16 ? 155 : 190;
-  const height = Math.max(360, counts[0] * slotHeight);
-  const width = n * 284 + 180;
+  const byes = roundByesMap(cup);
+  const counts = rounds.map((_, i) => {
+    const matchCount = cup.matches.filter(m => m.round === i).length;
+    const hasByeSlot = Object.prototype.hasOwnProperty.call(byes, String(i));
+    return Math.max(1, matchCount + (hasByeSlot ? 1 : 0));
+  });
+  const maxRows = Math.max(1, ...counts);
+  // Readable compact vertical spacing for >16 / >32 / 52 / 64 / 100-team brackets
+  const slotHeight = maxRows > 24 ? 142 : maxRows > 12 ? 156 : 190;
+  const height = Math.max(360, maxRows * slotHeight);
+  const width = n * 284 + 200;
   const champ = cup.teams.find(x => x.id === champion(cup));
+  function rowCenter(roundIdx: number, slotIdx: number) {
+    return ((slotIdx + 0.5) * height) / counts[roundIdx];
+  }
   function cy(m: Match) {
-    return ((m.position + 0.5) * height) / counts[m.round];
+    const offset = Object.prototype.hasOwnProperty.call(byes, String(m.round)) ? 1 : 0;
+    return rowCenter(m.round, m.position + offset);
   }
   return (
     <div className="bracket-outer desktop-bracket">
@@ -455,6 +499,11 @@ function DesktopBracket() {
                 {round[lang]}
               </div>
               <div className="round-body" style={{ height }}>
+                {Object.prototype.hasOwnProperty.call(byes, String(r)) && (
+                  <div className="bracket-node" style={{ top: rowCenter(r, 0) }}>
+                    <RoundByeCard round={r} />
+                  </div>
+                )}
                 {cup.matches
                   .filter(m => m.round === r)
                   .sort((a, b) => a.position - b.position)

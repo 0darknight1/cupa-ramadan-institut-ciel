@@ -114,6 +114,9 @@ export type Cup = {
   matches: Match[];
   rounds: Text3[];
   bracketPublished: boolean;
+  tournamentSize?: number;
+  drawSlots?: Array<string | null>;
+  roundByes?: Record<string, string | null> | [];
   awards: { goalkeeper: string; mvp: string; team: string; bestScorer?: string };
   editionsArchive?: ArchivedEdition[];
   revision: number;
