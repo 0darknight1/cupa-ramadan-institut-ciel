@@ -416,102 +416,206 @@ export default function MatchEditor({ match, busy, onClose, onSave, error }: Pro
           </button>
         </div>
 
-        {d.events.map((event, i) => (
-          <fieldset className="event-entry" key={event.id ?? i}>
-            <legend>
-              {t.eventType} {i + 1}
-            </legend>
-            <div className="event-entry-main">
-              <label className="field">
-                <span>{t.player}</span>
-                <select
-                  value={event.playerId}
-                  onChange={e => updateEvent(i, { playerId: e.target.value })}
-                  aria-label={`${t.player} ${i + 1}`}
-                  required
-                >
-                  <option value="">{t.player}</option>
-                  {players.map(player => (
-                    <option key={player.id} value={player.id}>
-                      {playerName(player)} · #{player.number} · {player.team}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                <span>{t.eventType}</span>
-                <select
-                  value={event.type}
-                  onChange={e => updateEvent(i, { type: e.target.value as MatchEventType })}
-                  aria-label={`${t.eventType} ${i + 1}`}
-                >
-                  {eventTypes.map(([type, label]) => (
-                    <option key={type} value={type}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button
-                type="button"
-                className="icon-btn red-text"
-                aria-label={`${t.delete} ${t.eventType} ${i + 1}`}
-                onClick={() => set('events', d.events.filter((_, n) => n !== i))}
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <div className="event-entry-times">
-              <label className="field event-clock-field">
-                <span>{t.eventOccurredAt}</span>
-                <div>
-                  <input
-                    type="datetime-local"
-                    step={1}
-                    dir="ltr"
-                    required={!!event.recordedAt || !oldIds.has(event.id)}
-                    value={eventInputValue(event, lang, cup.presentation)}
-                    aria-label={`${t.eventOccurredAt} ${i + 1}`}
-                    onChange={e => updateEvent(i, { occurredLocal: e.target.value, occurredAt: null })}
-                  />
-                  <button
-                    className="btn btn-ghost"
-                    type="button"
-                    onClick={() => updateEvent(i, { occurredAt: new Date().toISOString(), occurredLocal: undefined })}
+        {d.events.map((event, i) => {
+          const isSub = event.type === 'substitution';
+          const resolvedTeamId =
+            event.teamId ||
+            (homeIds.has(event.playerId) ? d.home : awayIds.has(event.playerId) ? d.away : d.home) ||
+            '';
+          const subTeam = teams.find(tm => tm.id === resolvedTeamId) ?? teams[0];
+          const subRoster = subTeam?.players ?? [];
+          return (
+            <fieldset className="event-entry" key={event.id ?? i}>
+              <legend>
+                {t.eventType} {i + 1}
+              </legend>
+              <div className="event-entry-main">
+                {isSub ? (
+                  <label className="field">
+                    <span>{lang === 'ar' ? 'الفريق المعني' : lang === 'en' ? 'Team' : 'Équipe concernée'}</span>
+                    <select
+                      value={subTeam?.id ?? ''}
+                      onChange={e => {
+                        const nextTeam = teams.find(tm => tm.id === e.target.value);
+                        const r = nextTeam?.players ?? [];
+                        updateEvent(i, {
+                          teamId: e.target.value,
+                          playerId: r[0]?.id ?? '',
+                          playerInId: r[1]?.id ?? '',
+                        });
+                      }}
+                      required
+                    >
+                      {teams.map(tm => (
+                        <option key={tm.id} value={tm.id}>
+                          {tm.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : (
+                  <label className="field">
+                    <span>{t.player}</span>
+                    <select
+                      value={event.playerId}
+                      onChange={e => updateEvent(i, { playerId: e.target.value })}
+                      aria-label={`${t.player} ${i + 1}`}
+                      required
+                    >
+                      <option value="">{t.player}</option>
+                      {players.map(player => (
+                        <option key={player.id} value={player.id}>
+                          {playerName(player)} · #{player.number} · {player.team}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <label className="field">
+                  <span>{t.eventType}</span>
+                  <select
+                    value={event.type}
+                    onChange={e => {
+                      const nextType = e.target.value as MatchEventType;
+                      if (nextType === 'substitution') {
+                        const tm = homeIds.has(event.playerId) ? homeTeam : awayTeam ?? homeTeam;
+                        const r = tm?.players ?? [];
+                        const pOut = r.some(p => p.id === event.playerId) ? event.playerId : r[0]?.id ?? '';
+                        const pIn = r.find(p => p.id !== pOut)?.id ?? '';
+                        updateEvent(i, {
+                          type: nextType,
+                          teamId: tm?.id ?? null,
+                          playerId: pOut,
+                          playerInId: pIn,
+                          period: event.period ?? (d.phase || null),
+                        });
+                      } else {
+                        updateEvent(i, { type: nextType, playerInId: null, teamId: null });
+                      }
+                    }}
+                    aria-label={`${t.eventType} ${i + 1}`}
                   >
-                    {t.eventNow}
-                  </button>
+                    {eventTypes.map(([type, label]) => (
+                      <option key={type} value={type}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  className="icon-btn red-text"
+                  aria-label={`${t.delete} ${t.eventType} ${i + 1}`}
+                  onClick={() => set('events', d.events.filter((_, n) => n !== i))}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              {isSub && (
+                <div className="form-grid" style={{ marginTop: 10 }}>
+                  <label className="field">
+                    <span>{lang === 'ar' ? 'اللاعب الخارج *' : lang === 'en' ? 'Player off (Out) *' : 'Joueur sortant *'}</span>
+                    <select
+                      required
+                      value={event.playerId}
+                      onChange={e => {
+                        const nextOut = e.target.value;
+                        const nextIn = event.playerInId === nextOut ? subRoster.find(p => p.id !== nextOut)?.id ?? '' : event.playerInId ?? '';
+                        updateEvent(i, { teamId: subTeam?.id ?? null, playerId: nextOut, playerInId: nextIn });
+                      }}
+                    >
+                      <option value="">{lang === 'ar' ? '— اختر اللاعب الخارج —' : lang === 'en' ? '— Select player off —' : '— Choisir le sortant —'}</option>
+                      {subRoster.map(p => (
+                        <option key={p.id} value={p.id}>
+                          {playerName(p)} · #{p.number}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>{lang === 'ar' ? 'اللاعب الداخل *' : lang === 'en' ? 'Player on (In) *' : 'Joueur entrant *'}</span>
+                    <select
+                      required
+                      value={event.playerInId ?? ''}
+                      onChange={e => updateEvent(i, { teamId: subTeam?.id ?? null, playerInId: e.target.value })}
+                    >
+                      <option value="">{lang === 'ar' ? '— اختر اللاعب الداخل —' : lang === 'en' ? '— Select player on —' : '— Choisir l’entrant —'}</option>
+                      {subRoster
+                        .filter(p => p.id !== event.playerId)
+                        .map(p => (
+                          <option key={p.id} value={p.id}>
+                            {playerName(p)} · #{p.number}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>{t.phase}</span>
+                    <select
+                      value={event.period ?? ''}
+                      onChange={e => updateEvent(i, { period: (e.target.value || null) as MatchPhase | null })}
+                    >
+                      {phases.map(p => (
+                        <option key={p || 'none'} value={p}>
+                          {p ? phaseLabels[lang][p] : '—'}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 </div>
-              </label>
-              <label className="field">
-                <span>{t.eventMinute}</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={150}
-                  inputMode="numeric"
-                  placeholder="—"
-                  aria-label={`${t.eventMinute} ${i + 1}`}
-                  value={event.minute ?? ''}
-                  onChange={e => updateEvent(i, { minute: e.target.value === '' ? null : Number(e.target.value) })}
-                />
-              </label>
-            </div>
-            <p className="event-recorded">
-              <Clock3 size={13} />
-              {event.recordedAt ? (
-                <>
-                  <span>{t.eventRecordedAt} </span>
-                  <time dateTime={event.recordedAt}>{eventMomentLabel(event.recordedAt, lang, cup.presentation)}</time>
-                </>
-              ) : oldIds.has(event.id) ? (
-                t.eventLegacyTime
-              ) : (
-                t.eventPendingRecording
               )}
-            </p>
-          </fieldset>
-        ))}
+              <div className="event-entry-times">
+                <label className="field event-clock-field">
+                  <span>{t.eventOccurredAt}</span>
+                  <div>
+                    <input
+                      type="datetime-local"
+                      step={1}
+                      dir="ltr"
+                      required={!!event.recordedAt || !oldIds.has(event.id)}
+                      value={eventInputValue(event, lang, cup.presentation)}
+                      aria-label={`${t.eventOccurredAt} ${i + 1}`}
+                      onChange={e => updateEvent(i, { occurredLocal: e.target.value, occurredAt: null })}
+                    />
+                    <button
+                      className="btn btn-ghost"
+                      type="button"
+                      onClick={() => updateEvent(i, { occurredAt: new Date().toISOString(), occurredLocal: undefined })}
+                    >
+                      {t.eventNow}
+                    </button>
+                  </div>
+                </label>
+                <label className="field">
+                  <span>{t.eventMinute}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={240}
+                    inputMode="numeric"
+                    placeholder="—"
+                    aria-label={`${t.eventMinute} ${i + 1}`}
+                    value={event.minute ?? ''}
+                    onChange={e => updateEvent(i, { minute: e.target.value === '' ? null : Number(e.target.value) })}
+                  />
+                </label>
+              </div>
+              <p className="event-recorded">
+                <Clock3 size={13} />
+                {event.recordedAt ? (
+                  <>
+                    <span>{t.eventRecordedAt} </span>
+                    <time dateTime={event.recordedAt}>{eventMomentLabel(event.recordedAt, lang, cup.presentation)}</time>
+                  </>
+                ) : oldIds.has(event.id) ? (
+                  t.eventLegacyTime
+                ) : (
+                  t.eventPendingRecording
+                )}
+              </p>
+            </fieldset>
+          );
+        })}
 
         <button
           type="button"

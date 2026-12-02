@@ -1086,10 +1086,32 @@ function SettingsEditor({
         }}
       >
         <h2>{t.settings}</h2>
-        <label className="field">
-          <span>{t.edition}</span>
-          <input required maxLength={40} value={d.edition} onChange={e => set('edition', e.target.value)} />
-        </label>
+        <div className="form-grid">
+          <label className="field">
+            <span>{t.edition}</span>
+            <input required maxLength={40} value={d.edition} onChange={e => set('edition', e.target.value)} />
+          </label>
+          <label className="field">
+            <span>
+              {lang === 'ar'
+                ? 'عدد اللاعبين الأساسيين على الملعب (لكل فريق)'
+                : lang === 'en'
+                ? 'Default players on the pitch (per team)'
+                : 'Joueurs sur le terrain par défaut (par équipe)'}
+            </span>
+            <input
+              type="number"
+              min={1}
+              max={15}
+              step={1}
+              value={d.lineupSize ?? 6}
+              onChange={e => {
+                const n = Number(e.target.value);
+                set('lineupSize', Number.isFinite(n) ? Math.max(1, Math.min(15, Math.trunc(n))) : 6);
+              }}
+            />
+          </label>
+        </div>
         <label className="checkbox-field">
           <input type="checkbox" checked={d.demo} onChange={e => set('demo', e.target.checked)} />
           {t.demoMode}

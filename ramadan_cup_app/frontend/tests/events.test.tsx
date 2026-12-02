@@ -43,10 +43,35 @@ test('les blessures et le direct ne changent pas les statistiques finales',()=>{
 test('les mises à jour ne remplacent jamais une révision récente par une ancienne',()=>{
  assert.equal(PUBLIC_REFRESH_MS,10000);assert.equal(canApplyPublicCup({revision:4},{revision:3}),false);assert.equal(canApplyPublicCup({revision:4},{revision:4}),true);assert.equal(canApplyPublicCup({revision:4},{revision:5}),true);
 });
-test('le formulaire expose la minute facultative, les blessures et la publication du direct dans les trois langues',()=>{
+test('le formulaire expose la minute facultative, les blessures, les remplacements et la publication du direct dans les trois langues',()=>{
  const cup=fresh(),match=cup.matches[0];Object.assign(match,{status:'live',validated:false,livePublished:false,events:[event('one',{type:'injury',recordedAt:'2026-11-28T22:00:00Z',occurredAt:'2026-11-28T21:00:00Z'})]});
- for(const lang of ['fr','en','ar'] as Lang[]){const html=render(cup,<MatchEditor match={match} busy={false} onClose={()=>{}} onSave={()=>{}} error=""/>,lang);assert.ok(html.includes(text[lang].eventMinute));assert.ok(html.includes(text[lang].eventInjury));assert.ok(html.includes(text[lang].livePublish));assert.match(html,/type="datetime-local" step="1"/);const number=html.match(/<input[^>]*type="number"[^>]*min="0"[^>]*max="150"[^>]*>/)?.[0];assert.ok(number);assert.ok(!number.includes('required'));
+ for(const lang of ['fr','en','ar'] as Lang[]){const html=render(cup,<MatchEditor match={match} busy={false} onClose={()=>{}} onSave={()=>{}} error=""/>,lang);assert.ok(html.includes(text[lang].eventMinute));assert.ok(html.includes(text[lang].eventInjury));assert.ok(html.includes('value="substitution"'));assert.ok(html.includes(text[lang].livePublish));assert.match(html,/type="datetime-local" step="1"/);const number=html.match(/<input[^>]*type="number"[^>]*min="0"[^>]*max="(?:150|240)"[^>]*>/)?.[0];assert.ok(number);assert.ok(!number.includes('required'));
  }
+});
+test('un remplacement s’affiche dans la chronologie et les compositions publiques sans modifier les statistiques',()=>{
+ const cup=fresh(),match=cup.matches[0],home=cup.teams.find(tm=>tm.id===match.home)!;
+ const pOut=home.players[0],pIn=home.players[1];
+ cup.matches.forEach(m=>{m.events=[];m.validated=false;});
+ Object.assign(match,{status:'live',validated:true,livePublished:true,homeScore:0,awayScore:0,
+  events:[event('sub1',{type:'substitution',playerId:pOut.id,playerInId:pIn.id,teamId:home.id,minute:58,period:'second_half',occurredAt:'2026-11-28T21:58:00Z'})],
+  lineups:{home:{fieldSize:1,starters:[pOut.id],initialBench:[pIn.id],onField:[pIn.id],bench:[pOut.id],validated:true},away:{fieldSize:1,starters:[],initialBench:[],onField:[],bench:[],validated:false}}
+ });
+ assert.deepEqual(playerStats(cup,pOut.id),{goals:0,ownGoals:0,yellow:0,red:0});
+ assert.deepEqual(playerStats(cup,pIn.id),{goals:0,ownGoals:0,yellow:0,red:0});
+ const detailFr=render(cup,<MatchDetail match={match} onClose={()=>{}}/>,'fr');
+ assert.ok(detailFr.includes('Remplacement'));
+ assert.ok(detailFr.includes('Sortant'));
+ assert.ok(detailFr.includes('Entrant'));
+ assert.ok(detailFr.includes('Sur le terrain'));
+ assert.ok(detailFr.includes('Remplaçants'));
+ const detailAr=render(cup,<MatchDetail match={match} onClose={()=>{}}/>,'ar');
+ assert.ok(detailAr.includes('تبديل'));
+ assert.ok(detailAr.includes('خارج'));
+ assert.ok(detailAr.includes('داخل'));
+ const detailEn=render(cup,<MatchDetail match={match} onClose={()=>{}}/>,'en');
+ assert.ok(detailEn.includes('Substitution'));
+ assert.ok(detailEn.includes('Out'));
+ assert.ok(detailEn.includes('In'));
 });
 test('la page et la fiche de match affichent les scores provisoires et les blessures',()=>{
  const cup=fresh(),match=cup.matches[0];Object.assign(match,{status:'live',validated:false,livePublished:true,homeScore:2,awayScore:0,events:[event('one',{type:'injury',occurredAt:'2026-11-28T21:00:00Z'})]});

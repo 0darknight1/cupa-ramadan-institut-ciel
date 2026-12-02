@@ -744,8 +744,14 @@ export function MatchDetail({ match, onClose }: { match: Match; onClose: () => v
       ) : (
         <div className="event-list incident-timeline">
           {orderedEvents(match.events).map((event, i) => {
-            const team = cup.teams.find(tm => tm.players.some(player => player.id === event.playerId));
+            const team =
+              (event.teamId ? cup.teams.find(tm => tm.id === event.teamId) : null) ??
+              cup.teams.find(tm => tm.players.some(player => player.id === event.playerId));
             const player = team?.players.find(pl => pl.id === event.playerId);
+            const playerIn = event.playerInId ? team?.players.find(pl => pl.id === event.playerInId) : null;
+            const outLbl = lang === 'ar' ? 'خارج' : lang === 'en' ? 'Out' : 'Sortant';
+            const inLbl = lang === 'ar' ? 'داخل' : lang === 'en' ? 'In' : 'Entrant';
+            const periodLbl = event.period ? phaseLabels[lang][event.period] : '';
             return (
               <div className="event-row event-row-timed" key={event.id ?? i}>
                 <time className="event-public-time" dateTime={event.occurredAt ?? undefined}>
@@ -760,8 +766,22 @@ export function MatchDetail({ match, onClose }: { match: Match; onClose: () => v
                 </time>
                 <EventIcon type={event.type} />
                 <span>
-                  <strong>{player ? `${playerName(player)} · #${player.number}` : t.toDetermine}</strong>
-                  <small>{team?.name}</small>
+                  {event.type === 'substitution' && playerIn ? (
+                    <span className="sub-event-detail">
+                      <span className="sub-out-pill">
+                        ↓ {outLbl} : <strong>{player ? playerName(player) : t.toDetermine}</strong>
+                      </span>
+                      <span className="sub-in-pill">
+                        ↑ {inLbl} : <strong>{playerName(playerIn)}</strong>
+                      </span>
+                    </span>
+                  ) : (
+                    <strong>{player ? `${playerName(player)} · #${player.number}` : t.toDetermine}</strong>
+                  )}
+                  <small>
+                    {team?.name}
+                    {periodLbl ? ` · ${periodLbl}` : ''}
+                  </small>
                 </span>
                 <Tag tone={event.type === 'red' || event.type === 'own_goal' ? 'red' : event.type === 'goal' || event.type === 'penalty_goal' ? 'green' : event.type === 'yellow' ? 'gold' : ''}>
                   {eventLabel(event.type, t)}
@@ -769,6 +789,59 @@ export function MatchDetail({ match, onClose }: { match: Match; onClose: () => v
               </div>
             );
           })}
+        </div>
+      )}
+
+      {(match.lineups?.home?.validated || match.lineups?.away?.validated) && (
+        <div className="public-lineups-section">
+          <h3 className="subheading">
+            {lang === 'ar'
+              ? 'التشكيلة والبدلاء'
+              : lang === 'en'
+              ? 'Lineups & Substitutes'
+              : 'Compositions & Remplaçants'}
+          </h3>
+          <div className="public-lineups-grid">
+            {(['home', 'away'] as const).map(side => {
+              const tm = side === 'home' ? home : away;
+              const lu = match.lineups?.[side];
+              if (!tm || !lu?.validated) return null;
+              const onField = tm.players.filter(p => lu.onField.includes(p.id));
+              const bench = tm.players.filter(p => lu.bench.includes(p.id));
+              return (
+                <div className="public-lineup-card" key={side}>
+                  <div className="public-lineup-team">
+                    <Crest team={tm} size={24} />
+                    <strong>{tm.name}</strong>
+                  </div>
+                  <div className="public-lineup-group">
+                    <span className="eyebrow">
+                      {lang === 'ar' ? 'على أرضية الملعب' : lang === 'en' ? 'On the pitch' : 'Sur le terrain'} ({onField.length})
+                    </span>
+                    <ul>
+                      {onField.map(p => (
+                        <li key={p.id}>
+                          <span className="shirt-number">#{p.number}</span> {playerName(p)}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div className="public-lineup-group bench">
+                    <span className="eyebrow">
+                      {lang === 'ar' ? 'البدلاء' : lang === 'en' ? 'Substitutes' : 'Remplaçants'} ({bench.length})
+                    </span>
+                    <ul>
+                      {bench.map(p => (
+                        <li key={p.id}>
+                          <span className="shirt-number">#{p.number}</span> {playerName(p)}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </Modal>

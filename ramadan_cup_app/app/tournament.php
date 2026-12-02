@@ -233,7 +233,11 @@ function settings_value(mixed $s, ?array $existing = null): array
     if (!array_key_exists('rules', $s)) {
         $s['rules'] = $existing['rules'] ?? default_rules();
     }
-    $s = obj($s, ['edition', 'registrationOpen', 'registrationClose', 'registrationEnabled', 'demo', 'email', 'phone', 'address', 'intro', 'history', 'rules']);
+    if (!array_key_exists('lineupSize', $s)) {
+        $s['lineupSize'] = $existing['lineupSize'] ?? 6;
+    }
+    $s = obj($s, ['edition', 'registrationOpen', 'registrationClose', 'registrationEnabled', 'demo', 'email', 'phone', 'address', 'intro', 'history', 'rules', 'lineupSize']);
+    $s['lineupSize'] = int_value($s['lineupSize'], 1, 15);
     $s['edition'] = text_value($s['edition'], 1, 40);
     $s['registrationOpen'] = date_value($s['registrationOpen']);
     $s['registrationClose'] = date_value($s['registrationClose']);
@@ -552,10 +556,297 @@ function apply_match_clock_command(array &$c, string $matchId, string $command, 
     unset($m);
 }
 
+function default_team_lineup(): array
+{
+    return [
+        'starters' => [],
+        'initialBench' => [],
+        'onField' => [],
+        'bench' => [],
+        'validated' => false,
+    ];
+}
+
+function default_match_lineups(int $fieldSize = 6): array
+{
+    $size = max(1, min(15, $fieldSize));
+    return [
+        'fieldSize' => $size,
+        'home' => default_team_lineup(),
+        'away' => default_team_lineup(),
+    ];
+}
+
+function id_list_unique(mixed $raw): array
+{
+    $rows = list_value($raw, 0, 40);
+    $out = [];
+    $seen = [];
+    foreach ($rows as $item) {
+        $id = id_value($item);
+        if (isset($seen[$id])) {
+            throw new CupError('Un joueur ne peut pas apparaître en double dans la composition.');
+        }
+        $seen[$id] = true;
+        $out[] = $id;
+    }
+    return $out;
+}
+
+function team_lineup_value(mixed $raw): array
+{
+    $base = default_team_lineup();
+    if ($raw === null) {
+        return $base;
+    }
+    if (!is_array($raw) || array_is_list($raw)) {
+        invalid();
+    }
+    $raw = array_merge($base, $raw);
+    $raw = obj($raw, ['starters', 'initialBench', 'onField', 'bench', 'validated']);
+    $starters = id_list_unique($raw['starters']);
+    $initialBench = id_list_unique($raw['initialBench']);
+    if (array_intersect($starters, $initialBench) !== []) {
+        throw new CupError('Un joueur ne peut pas être simultanément sur le terrain et sur le banc.');
+    }
+    $onField = id_list_unique($raw['onField']);
+    $bench = id_list_unique($raw['bench']);
+    if (array_intersect($onField, $bench) !== []) {
+        throw new CupError('Un joueur ne peut pas être simultanément sur le terrain et sur le banc.');
+    }
+    return [
+        'starters' => $starters,
+        'initialBench' => $initialBench,
+        'onField' => $onField,
+        'bench' => $bench,
+        'validated' => boolean($raw['validated']),
+    ];
+}
+
+function lineups_value(mixed $raw, int $defaultFieldSize = 6): array
+{
+    $base = default_match_lineups($defaultFieldSize);
+    if ($raw === null) {
+        return $base;
+    }
+    if (!is_array($raw) || array_is_list($raw)) {
+        invalid();
+    }
+    $raw = array_merge($base, $raw);
+    $raw = obj($raw, ['fieldSize', 'home', 'away']);
+    return [
+        'fieldSize' => int_value($raw['fieldSize'], 1, 15),
+        'home' => team_lineup_value($raw['home']),
+        'away' => team_lineup_value($raw['away']),
+    ];
+}
+
+/**
+ * Recompute current onField & bench lists for both teams in a match by replaying all substitution
+ * events chronologically from each team's initial starters & initialBench.
+ * Throws CupError if any substitution (or edit/deletion of an earlier substitution) is incoherent!
+ */
+function recompute_match_lineups(array $cup, array &$match): void
+{
+    $defaultSize = (int)($cup['settings']['lineupSize'] ?? 6);
+    $lineups = lineups_value($match['lineups'] ?? null, $defaultSize);
+
+    $homeTeam = $match['home'] ? find_by_id($cup['teams'], $match['home']) : null;
+    $awayTeam = $match['away'] ? find_by_id($cup['teams'], $match['away']) : null;
+    $teamPlayers = [
+        'home' => $homeTeam ? array_fill_keys(array_column($homeTeam['players'], 'id'), true) : [],
+        'away' => $awayTeam ? array_fill_keys(array_column($awayTeam['players'], 'id'), true) : [],
+    ];
+    $sideTeamId = [
+        'home' => $match['home'],
+        'away' => $match['away'],
+    ];
+
+    foreach (['home', 'away'] as $side) {
+        $lu = &$lineups[$side];
+        $lu['onField'] = $lu['starters'];
+        $lu['bench'] = $lu['initialBench'];
+        unset($lu);
+    }
+
+    foreach ($match['events'] as &$event) {
+        if (($event['type'] ?? '') !== 'substitution') {
+            continue;
+        }
+        $outId = $event['playerId'] ?? null;
+        $inId = $event['playerInId'] ?? null;
+        if (!$outId || !$inId) {
+            throw new CupError('Un remplacement doit obligatoirement indiquer le joueur sortant et le joueur entrant.');
+        }
+        if ($outId === $inId) {
+            throw new CupError('Le joueur sortant et le joueur entrant doivent être différents.');
+        }
+
+        $side = null;
+        if (isset($teamPlayers['home'][$outId])) {
+            $side = 'home';
+        } elseif (isset($teamPlayers['away'][$outId])) {
+            $side = 'away';
+        }
+        if ($side === null) {
+            throw new CupError('Le joueur sortant n’appartient à aucune équipe de cette rencontre.');
+        }
+        if (!isset($teamPlayers[$side][$inId])) {
+            throw new CupError('Le joueur sortant et le joueur entrant doivent appartenir à la même équipe du match.');
+        }
+        if (!empty($event['teamId']) && $event['teamId'] !== $sideTeamId[$side]) {
+            throw new CupError('L’équipe sélectionnée ne correspond pas aux joueurs du remplacement.');
+        }
+        $event['teamId'] = $sideTeamId[$side];
+
+        $lu = &$lineups[$side];
+        if (!empty($lu['validated'])) {
+            $outPos = array_search($outId, $lu['onField'], true);
+            if ($outPos === false) {
+                throw new CupError('Remplacement incohérent : le joueur sortant n’est pas actuellement sur le terrain (déjà sorti ou sur le banc).');
+            }
+            $inPos = array_search($inId, $lu['bench'], true);
+            if ($inPos === false) {
+                throw new CupError('Remplacement incohérent : le joueur entrant n’est pas disponible sur le banc des remplaçants.');
+            }
+            // Atomic swap preserving exact number of players on field
+            array_splice($lu['onField'], (int)$outPos, 1);
+            $lu['onField'][] = $inId;
+            array_splice($lu['bench'], (int)$inPos, 1);
+            $lu['bench'][] = $outId;
+        }
+        unset($lu);
+    }
+    unset($event);
+
+    $match['lineups'] = $lineups;
+}
+
+function set_match_team_lineup(array &$c, string $matchId, string $side, int $fieldSize, array $starters, array $bench, bool $validated): void
+{
+    $idx = null;
+    foreach ($c['matches'] as $i => $row) {
+        if ($row['id'] === $matchId) {
+            $idx = $i;
+            break;
+        }
+    }
+    if ($idx === null) {
+        throw new CupError('Match introuvable.');
+    }
+    if (!in_array($side, ['home', 'away'], true)) {
+        invalid();
+    }
+    $m = &$c['matches'][$idx];
+    if (!empty($m['validated'])) {
+        throw new CupError('Ce match est déjà validé.');
+    }
+    $teamId = $m[$side] ?? null;
+    if (!$teamId) {
+        throw new CupError('L’équipe doit être affectée au match avant de définir sa composition.');
+    }
+    $team = find_by_id($c['teams'], $teamId);
+    if (!$team) {
+        throw new CupError('Équipe introuvable.');
+    }
+    $rosterIds = array_fill_keys(array_column($team['players'], 'id'), true);
+    $cleanStarters = id_list_unique($starters);
+    $cleanBench = id_list_unique($bench);
+    if (array_intersect($cleanStarters, $cleanBench) !== []) {
+        throw new CupError('Un joueur ne peut pas figurer à la fois sur le terrain et sur le banc.');
+    }
+    foreach (array_merge($cleanStarters, $cleanBench) as $pid) {
+        if (!isset($rosterIds[$pid])) {
+            throw new CupError('Un joueur sélectionné n’appartient pas à cette équipe.');
+        }
+    }
+    $fieldSize = int_value($fieldSize, 1, 15);
+    if ($validated) {
+        if (count($cleanStarters) === 0) {
+            throw new CupError('Sélectionnez au moins un joueur sur le terrain pour valider la composition.');
+        }
+        if (count($team['players']) >= $fieldSize && count($cleanStarters) !== $fieldSize) {
+            throw new CupError("La composition validée doit comporter exactement {$fieldSize} joueur(s) sur le terrain.");
+        }
+        if (count($cleanStarters) > $fieldSize) {
+            throw new CupError("Le nombre de joueurs sur le terrain ne peut pas dépasser {$fieldSize}.");
+        }
+    }
+
+    $lineups = lineups_value($m['lineups'] ?? null, (int)($c['settings']['lineupSize'] ?? 6));
+    $lineups['fieldSize'] = $fieldSize;
+    $lineups[$side] = [
+        'starters' => $cleanStarters,
+        'initialBench' => $cleanBench,
+        'onField' => $cleanStarters,
+        'bench' => $cleanBench,
+        'validated' => $validated,
+    ];
+    $m['lineups'] = $lineups;
+    // Replay any existing substitutions to guarantee coherence!
+    recompute_match_lineups($c, $m);
+    unset($m);
+}
+
+function apply_substitution(
+    array &$c,
+    string $matchId,
+    string $teamId,
+    string $playerOutId,
+    string $playerInId,
+    ?int $minute,
+    string $period,
+    ?string $eventId = null
+): void {
+    $idx = null;
+    foreach ($c['matches'] as $i => $row) {
+        if ($row['id'] === $matchId) {
+            $idx = $i;
+            break;
+        }
+    }
+    if ($idx === null) {
+        throw new CupError('Match introuvable.');
+    }
+    $m = &$c['matches'][$idx];
+    if (!empty($m['bye'])) {
+        throw new CupError('Remplacement impossible sur une exemption.');
+    }
+    if (!empty($m['validated'])) {
+        throw new CupError('Ce match est déjà validé.');
+    }
+    if (!in_array($teamId, [$m['home'], $m['away']], true)) {
+        throw new CupError('L’équipe choisie ne participe pas à cette rencontre.');
+    }
+    if ($playerOutId === $playerInId) {
+        throw new CupError('Le joueur sortant et le joueur entrant doivent être différents.');
+    }
+
+    $old = $m;
+    $periodVal = choice($period, ['', 'first_half', 'half_time', 'second_half', 'extra_time', 'penalties']);
+    $newEvent = [
+        'id' => $eventId ?: uuid(),
+        'type' => 'substitution',
+        'teamId' => $teamId,
+        'playerId' => $playerOutId,
+        'playerInId' => $playerInId,
+        'minute' => $minute !== null ? int_value($minute, 0, 240) : null,
+        'period' => $periodVal !== '' ? $periodVal : (($m['timing']['periodState'] ?? '') === 'first_half' || ($m['timing']['periodState'] ?? '') === 'second_half' ? $m['timing']['periodState'] : ($m['phase'] ?: null)),
+        'occurredAt' => now_iso(),
+        'recordedAt' => null,
+    ];
+    $m['events'][] = $newEvent;
+    prepare_match_events($c, $m, $old);
+    if ($m['status'] === 'live' && !empty($m['livePublished'])) {
+        $m['liveUpdatedAt'] = now_iso();
+    }
+    unset($m);
+}
+
 function match_value(mixed $m): array
 {
-    $m = is_array($m) ? array_merge(['livePublished' => false, 'liveUpdatedAt' => null, 'phase' => '', 'liveMinute' => null, 'bye' => false, 'timing' => null], $m) : $m;
-    $m = obj($m, ['livePublished', 'liveUpdatedAt', 'phase', 'liveMinute', 'bye', 'timing', 'id', 'round', 'position', 'home', 'away', 'sourceHome', 'sourceAway', 'date', 'venue', 'status', 'homeScore', 'awayScore', 'homePenalties', 'awayPenalties', 'events', 'validated', 'winnerId']);
+    $m = is_array($m) ? array_merge(['livePublished' => false, 'liveUpdatedAt' => null, 'phase' => '', 'liveMinute' => null, 'bye' => false, 'timing' => null, 'lineups' => null], $m) : $m;
+    $m = obj($m, ['livePublished', 'liveUpdatedAt', 'phase', 'liveMinute', 'bye', 'timing', 'lineups', 'id', 'round', 'position', 'home', 'away', 'sourceHome', 'sourceAway', 'date', 'venue', 'status', 'homeScore', 'awayScore', 'homePenalties', 'awayPenalties', 'events', 'validated', 'winnerId']);
     $m['livePublished'] = boolean($m['livePublished']);
     if ($m['liveUpdatedAt'] !== null) {
         $m['liveUpdatedAt'] = date_value($m['liveUpdatedAt']);
@@ -564,6 +855,7 @@ function match_value(mixed $m): array
     $m['liveMinute'] = $m['liveMinute'] === null ? null : int_value($m['liveMinute'], 0, 240);
     $m['bye'] = boolean($m['bye']);
     $m['timing'] = timing_value($m['timing'], $m);
+    $m['lineups'] = lineups_value($m['lineups']);
 
     $m['id'] = id_value($m['id']);
     $m['round'] = int_value($m['round'], 0, 12);
@@ -768,6 +1060,7 @@ function reset_following(array &$c, string $id): void
                 'firstHalfMinutes' => $prevTiming['firstHalfMinutes'] ?? 20,
                 'secondHalfMinutes' => $prevTiming['secondHalfMinutes'] ?? 20,
             ]);
+            $m['lineups'] = default_match_lineups((int)($c['settings']['lineupSize'] ?? 6));
         }
     }
     unset($m);
@@ -1019,6 +1312,7 @@ function build_knockout_bracket(mixed $participantsRaw, array $slotTeamIds, stri
                 'livePublished' => false,
                 'liveUpdatedAt' => null,
                 'timing' => default_match_timing(),
+                'lineups' => default_match_lineups(),
             ];
         }
     }
@@ -1144,6 +1438,9 @@ function normalize_loaded_cup(array &$cup): void
         $cup['settings'] = [];
     }
     $cup['settings']['registrationEnabled'] = false;
+    if (!isset($cup['settings']['lineupSize']) || !is_int($cup['settings']['lineupSize']) || $cup['settings']['lineupSize'] < 1) {
+        $cup['settings']['lineupSize'] = 6;
+    }
     if (!isset($cup['settings']['rules']) || !is_array($cup['settings']['rules'])) {
         $cup['settings']['rules'] = default_rules();
     }
@@ -1215,11 +1512,21 @@ function normalize_loaded_events(array &$cup): void
         $match['liveMinute'] = $match['liveMinute'] ?? null;
         $match['bye'] = ($match['bye'] ?? false) === true;
         $match['timing'] = timing_value($match['timing'] ?? null, $match);
+        $match['lineups'] = lineups_value($match['lineups'] ?? null, (int)($cup['settings']['lineupSize'] ?? 6));
         foreach ($match['events'] as $i => &$event) {
             $event['id'] = $event['id'] ?? 'legacy-' . substr(hash('sha256', $match['id'] . ':' . $i . ':' . json_encode($event, JSON_THROW_ON_ERROR)), 0, 24);
             $event['minute'] = $event['minute'] ?? null;
             $event['occurredAt'] = $event['occurredAt'] ?? null;
             $event['recordedAt'] = $event['recordedAt'] ?? null;
+            if (!array_key_exists('playerInId', $event)) {
+                $event['playerInId'] = null;
+            }
+            if (!array_key_exists('teamId', $event)) {
+                $event['teamId'] = null;
+            }
+            if (!array_key_exists('period', $event)) {
+                $event['period'] = null;
+            }
         }
         unset($event);
     }
@@ -1228,7 +1535,7 @@ function normalize_loaded_events(array &$cup): void
 
 function event_value(mixed $e): array
 {
-    if (!is_array($e) || array_is_list($e) || array_diff(array_keys($e), ['id', 'playerId', 'type', 'minute', 'occurredAt', 'recordedAt', 'occurredLocal']) || !isset($e['playerId'], $e['type'])) {
+    if (!is_array($e) || array_is_list($e) || array_diff(array_keys($e), ['id', 'playerId', 'playerInId', 'teamId', 'period', 'type', 'minute', 'occurredAt', 'recordedAt', 'occurredLocal']) || !isset($e['playerId'], $e['type'])) {
         invalid();
     }
 
@@ -1236,6 +1543,9 @@ function event_value(mixed $e): array
     $out = [
         'id' => isset($e['id']) ? id_value($e['id']) : null,
         'playerId' => id_value($e['playerId']),
+        'playerInId' => isset($e['playerInId']) && $e['playerInId'] !== '' ? id_value($e['playerInId']) : null,
+        'teamId' => isset($e['teamId']) && $e['teamId'] !== '' ? id_value($e['teamId']) : null,
+        'period' => isset($e['period']) && $e['period'] !== '' ? choice($e['period'], ['first_half', 'half_time', 'second_half', 'extra_time', 'penalties']) : null,
         'type' => choice($e['type'], $allowedTypes),
         'minute' => isset($e['minute']) ? int_value($e['minute'], 0, 240) : null,
         'occurredAt' => isset($e['occurredAt']) ? date_value($e['occurredAt']) : null,
@@ -1309,7 +1619,7 @@ function prepare_match_events(array $cup, array &$match, ?array $old): void
         }
 
         // Creation time is server-owned; manual edits and client-supplied timestamps cannot change it.
-        $event = [
+        $outEvent = [
             'id' => $id,
             'playerId' => $event['playerId'],
             'type' => $event['type'],
@@ -1317,8 +1627,21 @@ function prepare_match_events(array $cup, array &$match, ?array $old): void
             'occurredAt' => $occurred,
             'recordedAt' => $previous ? ($previous['recordedAt'] ?? null) : $now,
         ];
+        if (!empty($event['playerInId'])) {
+            $outEvent['playerInId'] = $event['playerInId'];
+        }
+        if (!empty($event['teamId'])) {
+            $outEvent['teamId'] = $event['teamId'];
+        }
+        if (!empty($event['period'])) {
+            $outEvent['period'] = $event['period'];
+        }
+        $event = $outEvent;
     }
     unset($event);
+
+    // Atomically validate all substitutions and recompute onField/bench from starters + substitution timeline!
+    recompute_match_lineups($cup, $match);
 }
 
 function validate_live_score(array $cup, array $match): void

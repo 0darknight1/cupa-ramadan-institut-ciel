@@ -27,11 +27,26 @@ export type MatchEventType =
 export type MatchEvent = {
   id?: string;
   playerId: string;
+  playerInId?: string | null;
+  teamId?: string | null;
+  period?: MatchPhase | null;
   type: MatchEventType;
   minute: number | null;
   occurredAt?: string | null;
   recordedAt?: string | null;
   occurredLocal?: string | null;
+};
+export type TeamMatchLineup = {
+  starters: string[];
+  initialBench: string[];
+  onField: string[];
+  bench: string[];
+  validated: boolean;
+};
+export type MatchLineups = {
+  fieldSize: number;
+  home: TeamMatchLineup;
+  away: TeamMatchLineup;
 };
 export type MatchPhase = '' | 'first_half' | 'half_time' | 'second_half' | 'extra_time' | 'penalties';
 export type MatchStatus = 'scheduled' | 'live' | 'finished' | 'postponed' | 'cancelled';
@@ -64,6 +79,7 @@ export type Match = {
   liveMinute?: number | null;
   bye?: boolean;
   timing?: MatchTiming;
+  lineups?: MatchLineups;
   homeScore: number | null;
   awayScore: number | null;
   homePenalties: number | null;
@@ -116,6 +132,7 @@ export type Settings = {
   intro: Text3;
   history: HistoryEdition[];
   rules: RulesConfig;
+  lineupSize?: number;
 };
 export type DatePresentation = Record<
   string,

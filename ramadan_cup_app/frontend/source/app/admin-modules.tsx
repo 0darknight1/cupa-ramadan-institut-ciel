@@ -1089,8 +1089,19 @@ export function AdminLiveConsole({
   const [evPlayer, setEvPlayer] = useState('');
   const [evType, setEvType] = useState<MatchEventType>('goal');
   const [evMinute, setEvMinute] = useState('');
+  const [subTeamId, setSubTeamId] = useState<string>('');
+  const [subOutId, setSubOutId] = useState<string>('');
+  const [subInId, setSubInId] = useState<string>('');
+  const [subPeriod, setSubPeriod] = useState<MatchPhase>('');
 
-  // Sync duration & added time inputs whenever active match or server revision changes
+  // Per-match lineup draft state (belongs strictly to this match)
+  const [lineupSide, setLineupSide] = useState<'home' | 'away'>('home');
+  const [fieldSizeInput, setFieldSizeInput] = useState<string>(
+    String(match?.lineups?.fieldSize ?? cup.settings.lineupSize ?? 6)
+  );
+  const [draftStarters, setDraftStarters] = useState<{ home: string[]; away: string[] }>({ home: [], away: [] });
+
+  // Sync duration, added time, lineups & substitution defaults whenever active match or server revision changes
   useEffect(() => {
     if (!match) return;
     const mt = normalizeTiming(match);
@@ -1099,6 +1110,24 @@ export function AdminLiveConsole({
     setH2Input(String(mt.secondHalfMinutes));
     setAdd1Input(String(mt.firstHalfAddedMinutes));
     setAdd2Input(String(mt.secondHalfAddedMinutes));
+    const fs = match.lineups?.fieldSize ?? cup.settings.lineupSize ?? 6;
+    setFieldSizeInput(String(fs));
+    const hTeam = cup.teams.find(tm => tm.id === match.home);
+    const aTeam = cup.teams.find(tm => tm.id === match.away);
+    setDraftStarters({
+      home: match.lineups?.home?.starters?.length
+        ? match.lineups.home.starters
+        : (hTeam?.players ?? []).slice(0, fs).map(p => p.id),
+      away: match.lineups?.away?.starters?.length
+        ? match.lineups.away.starters
+        : (aTeam?.players ?? []).slice(0, fs).map(p => p.id),
+    });
+    if (!subTeamId || (subTeamId !== match.home && subTeamId !== match.away)) {
+      setSubTeamId(match.home ?? match.away ?? '');
+    }
+    setSubOutId('');
+    setSubInId('');
+    setSubPeriod(mt.periodState === 'first_half' || mt.periodState === 'second_half' ? mt.periodState : (match.phase ?? ''));
   }, [match?.id, cup.revision]);
 
   if (!match) {
@@ -1172,15 +1201,91 @@ export function AdminLiveConsole({
     await mutate({ action: publishLive ? 'live' : 'match', match: next });
   }
 
+  const activeSubTeamId = subTeamId === match.home || subTeamId === match.away ? subTeamId : match.home ?? match.away ?? '';
+  const activeSubSide: 'home' | 'away' = activeSubTeamId === match.away ? 'away' : 'home';
+  const activeSubTeam = activeSubSide === 'away' ? away : home;
+  const activeSubLineup = match.lineups?.[activeSubSide];
+  const subOutCandidates = (() => {
+    const roster = activeSubTeam?.players ?? [];
+    if (activeSubLineup?.validated) {
+      const onSet = new Set(activeSubLineup.onField);
+      return roster.filter(p => onSet.has(p.id));
+    }
+    return roster;
+  })();
+  const subInCandidates = (() => {
+    const roster = activeSubTeam?.players ?? [];
+    if (activeSubLineup?.validated) {
+      const benchSet = new Set(activeSubLineup.bench);
+      return roster.filter(p => benchSet.has(p.id));
+    }
+    return roster.filter(p => p.id !== subOutId);
+  })();
+
+  function togglePlayerStarter(side: 'home' | 'away', playerId: string) {
+    setDraftStarters(prev => {
+      const list = prev[side];
+      const exists = list.includes(playerId);
+      return {
+        ...prev,
+        [side]: exists ? list.filter(id => id !== playerId) : [...list, playerId],
+      };
+    });
+  }
+
+  async function saveLineupForSide(side: 'home' | 'away', validateNow: boolean) {
+    const team = side === 'home' ? home : away;
+    if (!team) return;
+    const fs = Math.max(1, Math.min(15, Number(fieldSizeInput) || cup.settings.lineupSize || 6));
+    const starterSet = new Set(draftStarters[side]);
+    const starters = team.players.filter(p => starterSet.has(p.id)).map(p => p.id);
+    const bench = team.players.filter(p => !starterSet.has(p.id)).map(p => p.id);
+    await mutate({
+      action: 'setMatchLineup',
+      id: match.id,
+      side,
+      fieldSize: fs,
+      starters,
+      bench,
+      validated: validateNow,
+    });
+  }
+
   async function quickAddEvent(e: FormEvent) {
     e.preventDefault();
-    const pid = evPlayer || allMatchPlayers[0]?.id;
-    if (!pid) return;
     const fallbackMin =
       timing.periodState === 'first_half' || timing.periodState === 'second_half'
         ? Math.max(1, clock.currentMinute + 1)
         : match.liveMinute ?? null;
     const min = evMinute === '' ? fallbackMin : Number(evMinute);
+
+    if (evType === 'substitution') {
+      if (!activeSubTeamId || !subOutId || !subInId || subOutId === subInId) return;
+      const periodToSend =
+        subPeriod ||
+        (timing.periodState === 'first_half' || timing.periodState === 'second_half'
+          ? timing.periodState
+          : match.phase || '');
+      const ok = await mutate({
+        action: 'substitute',
+        id: match.id,
+        teamId: activeSubTeamId,
+        playerOutId: subOutId,
+        playerInId: subInId,
+        minute: min,
+        period: periodToSend,
+        eventId: crypto.randomUUID(),
+      });
+      if (ok) {
+        setSubOutId('');
+        setSubInId('');
+        setEvMinute('');
+      }
+      return;
+    }
+
+    const pid = evPlayer || allMatchPlayers[0]?.id;
+    if (!pid) return;
     const ev = { ...newMatchEvent(pid, evType), minute: min };
     const pInfo = allMatchPlayers.find(p => p.id === pid);
     let hScore = match.homeScore ?? 0;
@@ -1579,23 +1684,23 @@ export function AdminLiveConsole({
           </div>
         </div>
 
-        {/* 5. Quick Event Form (Goals, Own Goals, Cards, Injuries, Subs) */}
+        {/* 5. Quick Event & Substitution Form (Goals, Cards, Injuries, Atomic Substitutions) */}
         <form className="quick-event-form" onSubmit={quickAddEvent}>
           <h3>{t.addEvent}</h3>
           <div className="form-grid">
             <label className="field">
-              <span>{t.player}</span>
-              <select value={evPlayer || allMatchPlayers[0]?.id || ''} onChange={e => setEvPlayer(e.target.value)}>
-                {allMatchPlayers.map(p => (
-                  <option key={p.id} value={p.id}>
-                    {playerName(p)} · #{p.number} · {p.teamName}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
               <span>{t.eventType}</span>
-              <select value={evType} onChange={e => setEvType(e.target.value as MatchEventType)}>
+              <select
+                value={evType}
+                onChange={e => {
+                  const next = e.target.value as MatchEventType;
+                  setEvType(next);
+                  if (next === 'substitution') {
+                    setSubOutId('');
+                    setSubInId('');
+                  }
+                }}
+              >
                 <option value="goal">{t.eventGoal}</option>
                 <option value="own_goal">{t.eventOwnGoal}</option>
                 <option value="penalty_goal">{t.eventPenaltyGoal}</option>
@@ -1606,6 +1711,36 @@ export function AdminLiveConsole({
                 <option value="substitution">{t.eventSubstitution}</option>
               </select>
             </label>
+
+            {evType === 'substitution' ? (
+              <label className="field">
+                <span>{lang === 'ar' ? 'الفريق المعني *' : lang === 'en' ? 'Team *' : 'Équipe concernée *'}</span>
+                <select
+                  required
+                  value={activeSubTeamId}
+                  onChange={e => {
+                    setSubTeamId(e.target.value);
+                    setSubOutId('');
+                    setSubInId('');
+                  }}
+                >
+                  {home && <option value={home.id}>{home.name}</option>}
+                  {away && <option value={away.id}>{away.name}</option>}
+                </select>
+              </label>
+            ) : (
+              <label className="field">
+                <span>{t.player}</span>
+                <select value={evPlayer || allMatchPlayers[0]?.id || ''} onChange={e => setEvPlayer(e.target.value)}>
+                  {allMatchPlayers.map(p => (
+                    <option key={p.id} value={p.id}>
+                      {playerName(p)} · #{p.number} · {p.teamName}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
             <label className="field">
               <span>{t.minute}</span>
               <input
@@ -1622,15 +1757,274 @@ export function AdminLiveConsole({
               />
             </label>
           </div>
+
+          {evType === 'substitution' && (
+            <div className="sub-fields-panel">
+              <div className="form-grid">
+                <label className="field">
+                  <span>
+                    {lang === 'ar'
+                      ? 'اللاعب الخارج *'
+                      : lang === 'en'
+                      ? 'Player off (Out) *'
+                      : 'Joueur sortant *'}
+                    {activeSubLineup?.validated && (
+                      <small className="muted-text">
+                        {' '}
+                        ({lang === 'ar' ? 'على أرضية الملعب' : lang === 'en' ? 'On pitch' : 'Sur le terrain'})
+                      </small>
+                    )}
+                  </span>
+                  <select
+                    required
+                    value={subOutId}
+                    onChange={e => {
+                      const nextOut = e.target.value;
+                      setSubOutId(nextOut);
+                      if (subInId === nextOut) setSubInId('');
+                    }}
+                  >
+                    <option value="">
+                      {lang === 'ar' ? '— اختر اللاعب الخارج —' : lang === 'en' ? '— Select player off —' : '— Choisir le sortant —'}
+                    </option>
+                    {subOutCandidates.map(p => (
+                      <option key={p.id} value={p.id}>
+                        #{p.number} · {playerName(p)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="field">
+                  <span>
+                    {lang === 'ar'
+                      ? 'اللاعب الداخل *'
+                      : lang === 'en'
+                      ? 'Player on (In) *'
+                      : 'Joueur entrant *'}
+                    {activeSubLineup?.validated && (
+                      <small className="muted-text">
+                        {' '}
+                        ({lang === 'ar' ? 'البدلاء' : lang === 'en' ? 'Bench' : 'Remplaçants'})
+                      </small>
+                    )}
+                  </span>
+                  <select required value={subInId} onChange={e => setSubInId(e.target.value)}>
+                    <option value="">
+                      {lang === 'ar' ? '— اختر اللاعب الداخل —' : lang === 'en' ? '— Select player on —' : '— Choisir l’entrant —'}
+                    </option>
+                    {subInCandidates.map(p => (
+                      <option key={p.id} value={p.id}>
+                        #{p.number} · {playerName(p)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="field">
+                  <span>{t.phase}</span>
+                  <select value={subPeriod} onChange={e => setSubPeriod(e.target.value as MatchPhase)}>
+                    <option value="first_half">{phaseLabels[lang].first_half}</option>
+                    <option value="second_half">{phaseLabels[lang].second_half}</option>
+                    <option value="extra_time">{phaseLabels[lang].extra_time}</option>
+                  </select>
+                </label>
+              </div>
+              {activeSubLineup?.validated && subInCandidates.length === 0 && (
+                <p className="field-error-msg">
+                  {lang === 'ar'
+                    ? 'لا يوجد بدلاء متاحون على مقاعد الاحتياط لهذا الفريق.'
+                    : lang === 'en'
+                    ? 'No substitutes available on the bench for this team.'
+                    : 'Aucun remplaçant disponible sur le banc pour cette équipe.'}
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="review-actions">
-            <button className="btn btn-navy" disabled={busy || !allMatchPlayers.length}>
-              <Plus size={15} /> {t.addEvent}
+            <button
+              className="btn btn-navy"
+              disabled={
+                busy ||
+                !allMatchPlayers.length ||
+                (evType === 'substitution' && (!activeSubTeamId || !subOutId || !subInId || subOutId === subInId))
+              }
+            >
+              <Plus size={15} />{' '}
+              {evType === 'substitution'
+                ? lang === 'ar'
+                  ? 'تأكيد التبديل'
+                  : lang === 'en'
+                  ? 'Confirm substitution'
+                  : 'Valider le remplacement'
+                : t.addEvent}
             </button>
             <button type="button" className="btn btn-ghost" onClick={() => onEditMatch(structuredClone(match))}>
               {t.edit} ({match.events.length})
             </button>
           </div>
         </form>
+      </section>
+
+      {/* 6. Per-Match Lineups & Substitutes Bench Manager */}
+      <section className="panel admin-form">
+        <div className="admin-section-head">
+          <h2>
+            <Users size={20} />{' '}
+            {lang === 'ar'
+              ? 'تشكيلة الفريقين ومقاعد البدلاء (لهذه المباراة)'
+              : lang === 'en'
+              ? 'Match lineups & substitutes bench (this match)'
+              : 'Composition des équipes et banc des remplaçants (ce match)'}
+          </h2>
+          <label className="lineup-size-inline">
+            <span>
+              {lang === 'ar' ? 'عدد اللاعبين في الملعب:' : lang === 'en' ? 'Players on pitch:' : 'Joueurs sur le terrain :'}
+            </span>
+            <input
+              type="number"
+              min={1}
+              max={15}
+              value={fieldSizeInput}
+              onChange={e => setFieldSizeInput(e.target.value)}
+            />
+          </label>
+        </div>
+
+        <div className="preset-chips compact-chips" style={{ marginBottom: 14 }}>
+          {(['home', 'away'] as const).map(side => {
+            const tm = side === 'home' ? home : away;
+            const lu = match.lineups?.[side];
+            return (
+              <button
+                key={side}
+                type="button"
+                className={`btn btn-ghost chip-btn ${lineupSide === side ? 'active' : ''}`}
+                onClick={() => setLineupSide(side)}
+              >
+                {tm?.name ?? side} {lu?.validated ? '✓' : ''}
+              </button>
+            );
+          })}
+        </div>
+
+        {(() => {
+          const team = lineupSide === 'home' ? home : away;
+          const lu = match.lineups?.[lineupSide];
+          if (!team) return <Empty>{t.toDetermine}</Empty>;
+          const fs = Math.max(1, Math.min(15, Number(fieldSizeInput) || cup.settings.lineupSize || 6));
+          const hasSubsForTeam = match.events.some(
+            ev => ev.type === 'substitution' && (ev.teamId === team.id || team.players.some(p => p.id === ev.playerId))
+          );
+          const showLiveComputed = Boolean(lu?.validated && (hasSubsForTeam || timing.periodState !== 'scheduled'));
+          const onFieldIds = showLiveComputed ? lu!.onField : draftStarters[lineupSide];
+          const onFieldSet = new Set(onFieldIds);
+          const onFieldPlayers = team.players.filter(p => onFieldSet.has(p.id));
+          const benchPlayers = showLiveComputed
+            ? team.players.filter(p => (lu?.bench ?? []).includes(p.id))
+            : team.players.filter(p => !onFieldSet.has(p.id));
+
+          return (
+            <div>
+              <div className="lineup-columns">
+                <div className="lineup-box on-field">
+                  <div className="lineup-box-head">
+                    <strong>
+                      {lang === 'ar' ? 'على أرضية الملعب' : lang === 'en' ? 'On the pitch' : 'Sur le terrain'} (
+                      {onFieldPlayers.length} / {Math.min(fs, team.players.length)})
+                    </strong>
+                    {lu?.validated && (
+                      <Tag tone="green">{lang === 'ar' ? 'معتمدة' : lang === 'en' ? 'Validated' : 'Validée'}</Tag>
+                    )}
+                  </div>
+                  <div className="lineup-player-list">
+                    {onFieldPlayers.map(p => (
+                      <div className="lineup-player-row" key={p.id}>
+                        <span className="shirt-number">#{p.number}</span>
+                        <span>{playerName(p)}</span>
+                        {!showLiveComputed && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            disabled={busy}
+                            onClick={() => togglePlayerStarter(lineupSide, p.id)}
+                          >
+                            {lang === 'ar' ? '← إلى البدلاء' : lang === 'en' ? '→ Bench' : '→ Banc'}
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                    {onFieldPlayers.length === 0 && (
+                      <p className="muted-text" style={{ fontSize: 12 }}>
+                        {lang === 'ar' ? 'اختر اللاعبين الأساسيين' : lang === 'en' ? 'Select starting players' : 'Sélectionnez les titulaires'}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="lineup-box bench">
+                  <div className="lineup-box-head">
+                    <strong>
+                      {lang === 'ar' ? 'البدلاء (الاحتياط)' : lang === 'en' ? 'Substitutes (Bench)' : 'Remplaçants (Banc)'} (
+                      {benchPlayers.length})
+                    </strong>
+                  </div>
+                  <div className="lineup-player-list">
+                    {benchPlayers.map(p => (
+                      <div className="lineup-player-row" key={p.id}>
+                        <span className="shirt-number">#{p.number}</span>
+                        <span>{playerName(p)}</span>
+                        {!showLiveComputed && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            disabled={busy || onFieldPlayers.length >= fs}
+                            onClick={() => togglePlayerStarter(lineupSide, p.id)}
+                          >
+                            {lang === 'ar' ? '← إلى الملعب' : lang === 'en' ? '← Pitch' : '← Terrain'}
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                    {benchPlayers.length === 0 && (
+                      <p className="muted-text" style={{ fontSize: 12 }}>
+                        {lang === 'ar' ? 'لا يوجد بدلاء' : lang === 'en' ? 'No bench players' : 'Aucun remplaçant'}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {!showLiveComputed && (
+                <div className="review-actions" style={{ marginTop: 14 }}>
+                  <button
+                    type="button"
+                    className="btn btn-navy"
+                    disabled={busy || onFieldPlayers.length === 0 || (team.players.length >= fs && onFieldPlayers.length !== fs)}
+                    onClick={() => void saveLineupForSide(lineupSide, true)}
+                  >
+                    <Check size={15} />{' '}
+                    {lang === 'ar'
+                      ? `اعتماد تشكيلة ${team.name}`
+                      : lang === 'en'
+                      ? `Validate ${team.name} lineup`
+                      : `Valider la composition (${team.name})`}
+                  </button>
+                  {team.players.length >= fs && onFieldPlayers.length !== fs && (
+                    <span className="field-error-msg" style={{ margin: 0 }}>
+                      {lang === 'ar'
+                        ? `يجب اختيار ${fs} لاعباً بالضبط على أرضية الملعب.`
+                        : lang === 'en'
+                        ? `Select exactly ${fs} players on the pitch.`
+                        : `Sélectionnez exactement ${fs} joueurs sur le terrain.`}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </section>
     </div>
   );

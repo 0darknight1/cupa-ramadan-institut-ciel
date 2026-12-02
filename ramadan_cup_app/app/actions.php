@@ -173,7 +173,7 @@ function admin_mutate(): void
                 $removed = $old ? array_diff(array_column($old['players'], 'id'), array_column($team['players'], 'id')) : [];
                 foreach ($c['matches'] as $m) {
                     foreach ($m['events'] as $e) {
-                        if (in_array($e['playerId'], $removed, true)) {
+                        if (in_array($e['playerId'], $removed, true) || (!empty($e['playerInId']) && in_array($e['playerInId'], $removed, true))) {
                             throw new CupError('Un joueur lié à un événement ne peut pas être supprimé.');
                         }
                     }
@@ -375,6 +375,25 @@ function admin_mutate(): void
                 $matchId = id_value($raw['id'] ?? null);
                 $command = text_value($raw['command'] ?? null, 1, 40);
                 apply_match_clock_command($c, $matchId, $command, $raw);
+                break;
+            case 'setMatchLineup':
+                $matchId = id_value($raw['id'] ?? null);
+                $side = choice($raw['side'] ?? null, ['home', 'away']);
+                $fieldSize = int_value($raw['fieldSize'] ?? ($c['settings']['lineupSize'] ?? 6), 1, 15);
+                $starters = is_array($raw['starters'] ?? null) ? $raw['starters'] : [];
+                $bench = is_array($raw['bench'] ?? null) ? $raw['bench'] : [];
+                $validated = boolean($raw['validated'] ?? true);
+                set_match_team_lineup($c, $matchId, $side, $fieldSize, $starters, $bench, $validated);
+                break;
+            case 'substitute':
+                $matchId = id_value($raw['id'] ?? null);
+                $teamId = id_value($raw['teamId'] ?? null);
+                $playerOutId = id_value($raw['playerOutId'] ?? null);
+                $playerInId = id_value($raw['playerInId'] ?? null);
+                $minute = isset($raw['minute']) && $raw['minute'] !== null && $raw['minute'] !== '' ? int_value($raw['minute'], 0, 240) : null;
+                $period = isset($raw['period']) && is_string($raw['period']) ? $raw['period'] : '';
+                $eventId = isset($raw['eventId']) && is_string($raw['eventId']) && $raw['eventId'] !== '' ? id_value($raw['eventId']) : null;
+                apply_substitution($c, $matchId, $teamId, $playerOutId, $playerInId, $minute, $period, $eventId);
                 break;
             case 'scheduleBulk':
                 $updates = list_value($raw['matches'] ?? null, 1, 512);
