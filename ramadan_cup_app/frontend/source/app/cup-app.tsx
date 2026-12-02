@@ -6,7 +6,7 @@ import LanguageSwitcher from '@/components/language-switcher';
 import { RulesModal, RulesPage } from '@/components/rules-view';
 import { designText, competitionState } from '@/lib/design';
 import LiveScores, { LiveNow } from './live-scores';
-import { canApplyPublicCup, isLiveScore, PUBLIC_REFRESH_MS } from '@/lib/events';
+import { canApplyPublicCup, isLiveScore, LIVE_REFRESH_MS, PUBLIC_REFRESH_MS } from '@/lib/events';
 import { apiFetch } from '@/api';
 import { siteUrl } from '@/urls';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
@@ -90,6 +90,8 @@ export default function CupApp({ initialCup }: { initialCup: Cup }) {
   const t = text[lang];
   const d = designText[lang];
   const isAdminRoute = pathname.startsWith('/administration');
+  const isLiveRoute = pathname === '/live' || pathname === '/direct';
+  const liveCount = cup.matches.filter(isLiveScore).length;
 
   useEffect(() => {
     setReady(true);
@@ -165,7 +167,7 @@ export default function CupApp({ initialCup }: { initialCup: Cup }) {
     void refresh();
     const timer = setInterval(() => {
       if (!document.hidden && navigator.onLine) void refresh();
-    }, PUBLIC_REFRESH_MS);
+    }, isLiveRoute ? LIVE_REFRESH_MS : PUBLIC_REFRESH_MS);
     const visible = () => {
       if (!document.hidden && navigator.onLine) void refresh();
     };
@@ -276,8 +278,9 @@ export default function CupApp({ initialCup }: { initialCup: Cup }) {
     equipes: t.teams,
     matchs: t.matchesNav,
     reglement: t.rulesTitle,
+    live: t.liveLink,
     planning: t.matchesNav,
-    direct: t.liveScores,
+    direct: t.liveLink,
     resultats: t.results,
     goleador: t.scorers,
     recompenses: t.awards,
@@ -290,8 +293,9 @@ export default function CupApp({ initialCup }: { initialCup: Cup }) {
 
   function isNavActive(href: string) {
     if (href === '/') return pathname === '/';
+    if (href === '/live') return pathname === '/live' || pathname === '/direct';
     if (href === '/matchs') {
-      return ['/matchs', '/planning', '/direct', '/resultats'].some(p => pathname === p || pathname.startsWith(p + '/'));
+      return ['/matchs', '/planning', '/resultats'].some(p => pathname === p || pathname.startsWith(p + '/'));
     }
     return pathname === href || pathname.startsWith(href + '/');
   }
@@ -337,14 +341,21 @@ export default function CupApp({ initialCup }: { initialCup: Cup }) {
                   <Link
                     key={href}
                     href={href}
-                    className={isNavActive(href) ? 'active' : ''}
-                    aria-current={pathname === href ? 'page' : undefined}
+                    className={`${isNavActive(href) ? 'active' : ''} ${href === '/live' ? 'nav-live-link' : ''}`.trim()}
+                    aria-current={pathname === href || (href === '/live' && pathname === '/direct') ? 'page' : undefined}
                   >
-                    {t[labelKey]}
+                    {href === '/live' ? (
+                      <span className="nav-live-label">
+                        {liveCount > 0 && <span className="nav-live-dot" aria-hidden="true" />}
+                        <span>{t[labelKey]}</span>
+                        <span className={`nav-live-badge ${liveCount > 0 ? 'has-live' : ''}`}>{liveCount}</span>
+                      </span>
+                    ) : (
+                      t[labelKey]
+                    )}
                   </Link>
                 ))}
                 <div className="mobile-extra">
-                  <Link href="/direct">{t.liveScores}</Link>
                   <Link href="/notifications">{t.notifications}</Link>
                 </div>
               </nav>
@@ -393,7 +404,7 @@ export default function CupApp({ initialCup }: { initialCup: Cup }) {
           {loadError && (
             <div className="container load-error no-print">
               <Notice tone="warning">
-                {pathname === '/direct' ? t.liveRefreshError : t.loadError}
+                {isLiveRoute ? t.liveRefreshError : t.loadError}
                 <button className="text-button" onClick={() => window.location.reload()}>
                   {t.refresh}
                 </button>
@@ -411,7 +422,7 @@ export default function CupApp({ initialCup }: { initialCup: Cup }) {
             <MatchesPage initialStatus="all" />
           ) : key === 'reglement' ? (
             <RulesPage />
-          ) : key === 'direct' ? (
+          ) : key === 'live' || key === 'direct' ? (
             <LiveScores />
           ) : key === 'resultats' ? (
             <MatchesPage initialStatus="finished" />
@@ -479,7 +490,7 @@ export default function CupApp({ initialCup }: { initialCup: Cup }) {
               <Link href="/equipes">{t.teams}</Link>
               <Link href="/matchs">{t.matchesNav}</Link>
               <Link href="/reglement">{t.rulesTitle}</Link>
-              <Link href="/direct">{t.liveScores}</Link>
+              <Link href="/live">{t.liveLink}</Link>
             </div>
 
             <div className="footer-links">
@@ -527,13 +538,16 @@ export default function CupApp({ initialCup }: { initialCup: Cup }) {
               <GitBranch size={20} />
               <span>{t.tournament}</span>
             </Link>
-            <Link href="/matchs" className={isNavActive('/matchs') ? 'active' : ''}>
-              <Radio size={20} />
-              <span>{t.matchesNav}</span>
+            <Link href="/live" className={`mobile-live-tab ${isNavActive('/live') ? 'active' : ''}`}>
+              <span className="mobile-live-icon-wrap">
+                <Radio size={20} />
+                <span className={`nav-live-badge ${liveCount > 0 ? 'has-live' : ''}`}>{liveCount}</span>
+              </span>
+              <span>{t.liveLink}</span>
             </Link>
-            <Link href="/reglement" className={pathname === '/reglement' ? 'active' : ''}>
-              <BookOpen size={20} />
-              <span>{t.rules}</span>
+            <Link href="/matchs" className={isNavActive('/matchs') ? 'active' : ''}>
+              <Flag size={20} />
+              <span>{t.matchesNav}</span>
             </Link>
             <button
               ref={bottomMoreRef}

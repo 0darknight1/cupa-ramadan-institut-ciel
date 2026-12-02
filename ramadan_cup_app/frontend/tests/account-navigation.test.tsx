@@ -30,8 +30,8 @@ test('v2.0.0: aucune barre secondaire, aucun lien Connexion / Inscription / Insc
   }
 });
 
-test('v2.0.0: les 9 liens de navigation sont dans l’ordre exact avec Règlement immédiatement à côté de Matchs', () => {
-  const { header } = sections();
+test('v2.0.0: les liens de navigation sont dans l’ordre exact avec Règlement immédiatement à côté de Matchs et le lien Live avec compteur', () => {
+  const { header, html } = sections();
   const nav = header.match(/<nav\b[\s\S]*?<\/nav>/)![0];
   const expected = [
     '/ramadan_cup/',
@@ -39,6 +39,7 @@ test('v2.0.0: les 9 liens de navigation sont dans l’ordre exact avec Règlemen
     '/ramadan_cup/equipes',
     '/ramadan_cup/matchs',
     '/ramadan_cup/reglement',
+    '/ramadan_cup/live',
     '/ramadan_cup/goleador',
     '/ramadan_cup/recompenses',
     '/ramadan_cup/histoire',
@@ -50,6 +51,9 @@ test('v2.0.0: les 9 liens de navigation sont dans l’ordre exact avec Règlemen
     assert.ok(idx > cursor, `Expected ${href} after index ${cursor}, got ${idx}`);
     cursor = idx;
   }
+  // Live counter badge in main nav and mobile bottom nav
+  assert.match(nav, /nav-live-badge/);
+  assert.match(html, /mobile-live-tab/);
   // Globe language dropdown + single icon-only theme toggle
   assert.match(header, /class="lang-trigger"/);
   assert.match(header, /icon-only-theme/);

@@ -457,6 +457,50 @@ input::placeholder,textarea::placeholder{color:var(--muted)}
   .lineup-columns,.public-lineups-grid{grid-template-columns:1fr}
 }
 
+/* ==========================================================================
+   Section 11 — Dedicated Live Page & Navigation Live Counter Badge
+   ========================================================================== */
+.nav-live-label{display:inline-flex;align-items:center;gap:6px}
+.nav-live-dot{width:7px;height:7px;border-radius:50%;background:var(--red);flex-shrink:0;box-shadow:0 0 0 0 rgba(217,39,58,.65);animation:livePulse 1.6s infinite}
+@keyframes livePulse{0%{box-shadow:0 0 0 0 rgba(217,39,58,.65)}70%{box-shadow:0 0 0 7px rgba(217,39,58,0)}100%{box-shadow:0 0 0 0 rgba(217,39,58,0)}}
+.nav-live-badge{display:inline-flex;align-items:center;justify-content:center;min-width:19px;height:19px;padding:0 5px;border-radius:999px;font-size:11px;font-weight:800;line-height:1;background:var(--surface-soft);color:var(--muted);border:1px solid var(--line)}
+.nav-live-badge.has-live{background:var(--red);color:#fff;border-color:var(--red)}
+.mobile-live-icon-wrap{position:relative;display:inline-flex;align-items:center;justify-content:center}
+.mobile-live-icon-wrap .nav-live-badge{position:absolute;top:-6px;inset-inline-end:-12px;min-width:16px;height:16px;font-size:10px;padding:0 4px}
+.live-pill.idle{background:var(--surface-soft);color:var(--muted);border-color:var(--line)}
+.live-pill.idle>span{background:var(--muted);animation:none}
+.live-dot.paused{animation:none;opacity:.65}
+.live-broadcast-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,460px),1fr));gap:18px;margin-top:16px}
+.live-broadcast-card{display:flex;flex-direction:column;gap:16px;padding:20px;border:1px solid rgba(217,39,58,.32);border-radius:12px;background:var(--surface);box-shadow:0 10px 28px rgba(15,23,42,.08)}
+.live-card-header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.live-card-meta{display:flex;flex-wrap:wrap;align-items:center;gap:10px;font-size:12.5px;color:var(--muted);font-weight:600}
+.live-card-round{color:var(--ink);font-weight:800;text-transform:uppercase;letter-spacing:.04em}
+.live-card-venue{display:inline-flex;align-items:center;gap:4px}
+.live-card-badges{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.live-card-scoreboard{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:16px;padding:6px 0}
+.live-card-team{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;min-width:0}
+.live-card-team strong{font-size:15px;font-weight:800;color:var(--ink);line-height:1.25;overflow-wrap:anywhere}
+.live-card-center{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center}
+.live-card-score{display:inline-flex;align-items:center;gap:10px;font-family:'Barlow Condensed',system-ui,sans-serif;font-size:40px;font-weight:800;line-height:1;color:var(--ink)}
+.live-card-score small{font-size:24px;color:var(--muted)}
+.live-card-clock{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:999px;font-size:14px;font-weight:800;letter-spacing:.04em;background:rgba(217,39,58,.12);color:var(--red);border:1px solid rgba(217,39,58,.28)}
+.live-card-clock.stopped{background:var(--surface-soft);color:var(--ink);border-color:var(--line)}
+.live-card-added{display:inline-flex;align-items:center;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:800;background:rgba(217,119,6,.14);color:#b45309;border:1px solid rgba(217,119,6,.32)}
+[data-theme="dark"] .live-card-added{color:#fbbf24;background:rgba(245,158,11,.16);border-color:rgba(245,158,11,.35)}
+.live-card-penalties{font-size:12px;font-weight:700;color:var(--muted)}
+.live-card-footer{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding-top:12px;border-top:1px solid var(--line)}
+.live-card-footer .live-last-update{margin:0}
+.live-view-btn{min-height:38px;padding:8px 16px;font-size:13px}
+
+@media(max-width:560px){
+  .live-broadcast-card{padding:15px}
+  .live-card-scoreboard{gap:10px}
+  .live-card-score{font-size:32px;gap:6px}
+  .live-card-team strong{font-size:13.5px}
+  .live-card-footer{flex-direction:column;align-items:stretch}
+  .live-view-btn{width:100%;justify-content:center}
+}
+
 @media(max-width:960px){
   .admin-stats-extended{grid-template-columns:repeat(2,minmax(0,1fr))}
   .bracket-preview-grid{grid-template-columns:repeat(2,minmax(0,1fr))}

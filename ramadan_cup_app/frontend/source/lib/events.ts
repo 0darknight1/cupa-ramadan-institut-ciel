@@ -16,7 +16,7 @@ export function eventMomentLabel(value:string,lang:Lang,presentation?:DatePresen
   if(labels)return `${labels.full} · ${labels.preciseTime??labels.time}`;
   return new Intl.DateTimeFormat(locale[lang],{timeZone:'Africa/Casablanca',year:'numeric',month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(new Date(value));
 }
-export function isLiveScore(match:Match):boolean{return match.status==='live'&&match.livePublished===true;}
+export function isLiveScore(match:Match):boolean{return match.status==='live'&&match.livePublished===true&&!match.validated;}
 export function visibleScore(match:Match):boolean{return match.validated||isLiveScore(match);}
 export function orderedEvents(events:MatchEvent[]):MatchEvent[]{
   return events.map((event,index)=>({event,index})).sort((a,b)=>{
@@ -29,3 +29,4 @@ export function orderedEvents(events:MatchEvent[]):MatchEvent[]{
 }
 export function canApplyPublicCup(previous:{revision:number},incoming:{revision:number}):boolean{return incoming.revision>=previous.revision;}
 export const PUBLIC_REFRESH_MS=10000;
+export const LIVE_REFRESH_MS=5000;

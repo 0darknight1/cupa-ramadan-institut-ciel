@@ -78,3 +78,39 @@ test('la page et la fiche de match affichent les scores provisoires et les bless
  const direct=render(cup,<LiveScores/>),detail=render(cup,<MatchDetail match={match} onClose={()=>{}}/>),bracket=render(cup,<Bracket/>);
  assert.ok(direct.includes('live-match-wrapper'));assert.ok(detail.includes(text.fr.liveProvisional));assert.ok(detail.includes(text.fr.eventInjury));assert.ok(detail.includes('2 – 0'));assert.ok(bracket.includes('<strong>2</strong>'));
 });
+test('page Live : deux matchs simultanés, pause à la mi-temps, fin/validation et absence de match en direct (FR/AR/EN)',()=>{
+ const cup=fresh();
+ cup.matches.forEach(m=>{m.status='scheduled';m.validated=false;m.livePublished=false;m.events=[];});
+ // 1. Aucun match en direct -> message exact requis
+ const emptyFr=render(cup,<LiveScores/>,'fr');
+ assert.ok(emptyFr.includes('Aucun match en direct pour le moment.'));
+ assert.ok(!emptyFr.includes('live-broadcast-card'));
+ const emptyAr=render(cup,<LiveScores/>,'ar');
+ assert.ok(emptyAr.includes('لا توجد مباراة مباشرة في الوقت الحالي.'));
+
+ // 2. Deux matchs simultanés : m0 en mi-temps (pause), m1 en 2e mi-temps avec +4 min temps additionnel ; m2 reste programmé
+ const m0=cup.matches[0],m1=cup.matches[1],m2=cup.matches[2];
+ const t0Home=cup.teams.find(tm=>tm.id===m0.home)!,t1Home=cup.teams.find(tm=>tm.id===m1.home)!,t2Home=cup.teams.find(tm=>tm.id===m2.home)!;
+ Object.assign(m0,{status:'live',validated:false,livePublished:true,homeScore:1,awayScore:1,venue:'Terrain A',timing:{regulationMinutes:40,firstHalfMinutes:20,secondHalfMinutes:20,firstHalfAddedMinutes:2,secondHalfAddedMinutes:0,periodState:'half_time',running:false,periodStartedAt:null,periodElapsedSec:0,firstHalfFinalSec:1200,secondHalfFinalSec:0}});
+ Object.assign(m1,{status:'live',validated:false,livePublished:true,homeScore:3,awayScore:2,venue:'Terrain B',timing:{regulationMinutes:40,firstHalfMinutes:20,secondHalfMinutes:20,firstHalfAddedMinutes:0,secondHalfAddedMinutes:4,periodState:'second_half',running:false,periodStartedAt:null,periodElapsedSec:900,firstHalfFinalSec:1200,secondHalfFinalSec:0}});
+ const liveFr=render(cup,<LiveScores/>,'fr');
+ assert.equal((liveFr.match(/live-broadcast-card/g)||[]).length,2);
+ assert.ok(liveFr.includes(t0Home.name));
+ assert.ok(liveFr.includes(t1Home.name));
+ assert.ok(!liveFr.includes(t2Home.name));
+ assert.ok(liveFr.includes('Mi-temps'));
+ assert.ok(liveFr.includes('Deuxième mi-temps'));
+ assert.ok(liveFr.includes('Terrain A'));
+ assert.ok(liveFr.includes('Terrain B'));
+ assert.ok(liveFr.includes('Temps additionnel : +4 min'));
+ assert.ok(liveFr.includes('Voir le match'));
+ assert.ok(liveFr.includes('2 matchs en cours'));
+
+ // 3. Fin et validation de m0 -> quitte Live, seul m1 reste
+ Object.assign(m0,{status:'finished',validated:true,livePublished:false});
+ const afterVal=render(cup,<LiveScores/>,'fr');
+ assert.equal((afterVal.match(/live-broadcast-card/g)||[]).length,1);
+ assert.ok(!afterVal.includes(t0Home.name));
+ assert.ok(afterVal.includes(t1Home.name));
+ assert.ok(afterVal.includes('1 match en cours'));
+});

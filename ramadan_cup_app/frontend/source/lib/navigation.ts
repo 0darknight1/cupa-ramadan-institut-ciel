@@ -1,13 +1,14 @@
 /** Shared routes keep navigation, aliases and server-side 404s consistent. */
 export const INSTITUT_CIEL_URL = 'https://institut-ciel.ma/';
 
-/** Exact 9 public primary navigation items (Règlement immediately beside Matchs). */
+/** Public primary navigation items (Règlement immediately beside Matchs, plus dedicated Live page). */
 export const primaryRoutes = [
   ['/', 'home'],
   ['/tournoi', 'tournament'],
   ['/equipes', 'teams'],
   ['/matchs', 'matchesNav'],
   ['/reglement', 'rules'],
+  ['/live', 'liveLink'],
   ['/goleador', 'scorers'],
   ['/recompenses', 'awards'],
   ['/histoire', 'ourStory'],
@@ -52,6 +53,7 @@ export const publicRoutes = new Set<string>([
   ...primaryRoutes.map(([path]) => path),
   '/planning',
   '/direct',
+  '/live',
   '/resultats',
   '/notifications',
 ]);

@@ -126,7 +126,7 @@ function dispatch_request(): void
         }
 
         $c = load_cup();
-        $routes = ['/', '/tournoi', '/equipes', '/matchs', '/reglement', '/planning', '/direct', '/resultats', '/goleador', '/recompenses', '/histoire', '/contact', '/notifications', '/administration'];
+        $routes = ['/', '/tournoi', '/equipes', '/matchs', '/reglement', '/live', '/planning', '/direct', '/resultats', '/goleador', '/recompenses', '/histoire', '/contact', '/notifications', '/administration'];
         $known = in_array($path, $routes, true);
         if (preg_match('~^/equipes/([^/]+)$~D', $path, $m)) {
             $known = (bool)find_by_id($c['teams'], $m[1]);
